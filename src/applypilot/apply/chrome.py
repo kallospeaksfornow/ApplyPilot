@@ -130,6 +130,9 @@ def setup_worker_profile(worker_id: int) -> Path:
                 worker_id, source.name)
     profile_dir.mkdir(parents=True, exist_ok=True)
 
+    if not source.exists():
+        return profile_dir  # Chrome has never been used here: start with a fresh profile
+
     # Copy essential profile dirs -- skip caches and heavy transient data
     skip = {
         "ShaderCache", "GrShaderCache", "Service Worker", "Cache",

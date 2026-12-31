@@ -1,8 +1,8 @@
-"""Apply orchestration: acquire jobs, spawn Claude Code sessions, track results.
+"""Apply orchestration: acquire jobs, spawn Claude Code sessions, hand over to the person.
 
 This is the main entry point for the apply pipeline. It pulls jobs from
-the database, launches Chrome + Claude Code for each one, parses the
-result, and updates the database. Supports parallel workers via --workers.
+the database, launches Chrome + Claude Code to fill in each application,
+then notifies the person, who reviews and submits it. ApplyPilot never submits. Supports parallel workers via --workers.
 """
 
 import atexit
@@ -11,6 +11,7 @@ import logging
 import os
 import platform
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -24,8 +25,10 @@ from rich.console import Console
 from rich.live import Live
 
 from applypilot import config
+from applypilot.notify import notify
 from applypilot.database import get_connection
-from applypilot.apply import chrome, dashboard, prompt as prompt_mod
+from applypilot.apply import guard, prompt as prompt_mod, review
+from applypilot.apply.documents import ApplicationDocuments
 from applypilot.apply.chrome import (
     launch_chrome, cleanup_worker, kill_all_chrome,
     reset_worker_dir, cleanup_on_exit, _kill_process_tree,
@@ -53,10 +56,27 @@ _stop_event = threading.Event()
 _claude_procs: dict[int, subprocess.Popen] = {}
 _claude_lock = threading.Lock()
 
+# One review at a time. The live dashboard pauses while a person is typing.
+_review_lock = threading.Lock()
+_reviewing = threading.Event()
+_live: Live | None = None
+
+# Statuses that only last for one run, so the job isn't picked again straight away
+PARKED = ("dry_run", "later")
+
+# Results where the person takes over in the open Chrome window
+HANDOVER = {
+    "ready_to_submit": ("Ready to submit", "Everything is filled in. Review it, then click Submit in Chrome."),
+    "captcha": ("CAPTCHA needed", "Solve the CAPTCHA in Chrome, then choose c to carry on."),
+    "login_issue": ("Sign-in needed", "Sign in or create the account in Chrome, then choose c to carry on."),
+    "applied": ("Check this application", "The assistant reports this as already submitted. Check in Chrome."),
+}
+
 # Register cleanup on exit
 atexit.register(cleanup_on_exit)
 if platform.system() != "Windows":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))  # terminal window closed
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +93,7 @@ def _make_mcp_config(cdp_port: int) -> dict:
                     "@playwright/mcp@latest",
                     f"--cdp-endpoint=http://localhost:{cdp_port}",
                     f"--viewport-size={config.DEFAULTS['viewport']}",
+                    f"--init-script={guard.GUARD_SCRIPT}",
                 ],
             },
             "gmail": {
@@ -81,6 +102,39 @@ def _make_mcp_config(cdp_port: int) -> dict:
             },
         }
     }
+
+
+# The agent only gets the browser and read-only email. Without these it can't run code
+# in the page (which could get around the submit guard), send email or touch files.
+DISALLOWED_TOOLS = ",".join([
+    "Bash", "PowerShell", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep",
+    "WebFetch", "WebSearch", "Agent", "Task", "Skill",
+    "mcp__playwright__browser_evaluate",
+    "mcp__playwright__browser_run_code",
+    "mcp__playwright__browser_run_code_unsafe",
+    *(f"mcp__gmail__{name}" for name in (
+        "send_email", "draft_email", "modify_email", "delete_email", "download_attachment",
+        "batch_modify_emails", "batch_delete_emails", "create_label", "update_label",
+        "delete_label", "get_or_create_label", "list_email_labels", "create_filter",
+        "create_filter_from_template", "list_filters", "get_filter", "delete_filter",
+    )),
+])
+
+
+def _claude_command(model: str, mcp_config_path: Path) -> list[str]:
+    """Claude Code command for one agent run. The prompt goes in on stdin."""
+    return [
+        "claude",
+        "--model", model,
+        "-p",
+        "--mcp-config", str(mcp_config_path),
+        "--strict-mcp-config",
+        "--permission-mode", "bypassPermissions",
+        "--no-session-persistence",
+        "--disallowedTools", DISALLOWED_TOOLS,
+        "--output-format", "stream-json",
+        "--verbose", "-",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -211,40 +265,34 @@ def release_lock(url: str) -> None:
 # ---------------------------------------------------------------------------
 
 def gen_prompt(target_url: str, min_score: int = 7,
-               model: str = "sonnet", worker_id: int = 0) -> Path | None:
-    """Generate a prompt file and print the Claude CLI command for manual debugging.
+               model: str = "sonnet", worker_id: int = 0) -> tuple[Path, str] | None:
+    """Generate a prompt file and the Claude CLI command for manual debugging.
 
     Returns:
-        Path to the generated prompt file, or None if no job found.
+        (path to the prompt file, command to run it), or None if no job found.
     """
     job = acquire_job(target_url=target_url, min_score=min_score, worker_id=worker_id)
     if not job:
         return None
-
-    # Read resume text
-    resume_path = job.get("tailored_resume_path")
-    txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
-    resume_text = ""
-    if txt_path and txt_path.exists():
-        resume_text = txt_path.read_text(encoding="utf-8")
-
-    prompt = prompt_mod.build_prompt(job=job, tailored_resume=resume_text, worker_id=worker_id)
-
-    # Release the lock so the job stays available
-    release_lock(job["url"])
+    try:
+        config.ensure_dirs()
+        prompt = prompt_mod.build_prompt(job, _prepare_documents(job, worker_id))
+    finally:
+        # Release the lock so the job stays available
+        release_lock(job["url"])
 
     # Write prompt file
-    config.ensure_dirs()
     site_slug = (job.get("site") or "unknown")[:20].replace(" ", "_")
-    prompt_file = config.LOG_DIR / f"prompt_{site_slug}_{job['title'][:30].replace(' ', '_')}.txt"
+    title_slug = re.sub(r"[^\w-]+", "_", job["title"][:30])
+    prompt_file = config.LOG_DIR / f"prompt_{site_slug}_{title_slug}.txt"
     prompt_file.write_text(prompt, encoding="utf-8")
 
     # Write MCP config for reference
-    port = BASE_CDP_PORT + worker_id
     mcp_path = config.APP_DIR / f".mcp-apply-{worker_id}.json"
-    mcp_path.write_text(json.dumps(_make_mcp_config(port)), encoding="utf-8")
+    mcp_path.write_text(json.dumps(_make_mcp_config(BASE_CDP_PORT + worker_id)), encoding="utf-8")
 
-    return prompt_file
+    command = f"{shlex.join(_claude_command(model, mcp_path))} < {shlex.quote(str(prompt_file))}"
+    return prompt_file, command
 
 
 def mark_job(url: str, status: str, reason: str | None = None) -> None:
@@ -272,19 +320,17 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
     conn.commit()
 
 
-def reset_dry_runs() -> None:
-    """Put dry-run jobs back in the queue so they can be applied to for real."""
+def reset_parked() -> None:
+    """Put dry-run and "do this later" jobs back in the queue."""
     conn = get_connection()
-    conn.execute("UPDATE jobs SET apply_status = NULL WHERE apply_status = 'dry_run'")
+    conn.execute("UPDATE jobs SET apply_status = NULL WHERE apply_status IN (?, ?)", PARKED)
     conn.commit()
 
 
-def mark_dry_run(url: str) -> None:
-    """Park a job for the rest of a dry run without counting it as applied."""
+def park(url: str, status: str) -> None:
+    """Set a job aside for the rest of this run without counting it as applied."""
     conn = get_connection()
-    conn.execute(
-        "UPDATE jobs SET apply_status = 'dry_run', agent_id = NULL WHERE url = ?", (url,)
-    )
+    conn.execute("UPDATE jobs SET apply_status = ?, agent_id = NULL WHERE url = ?", (status, url))
     conn.commit()
 
 
@@ -310,63 +356,45 @@ def reset_failed() -> int:
 # Per-job execution
 # ---------------------------------------------------------------------------
 
-def run_job(job: dict, port: int, worker_id: int = 0,
-            model: str = "sonnet", dry_run: bool = False) -> tuple[str, int]:
-    """Spawn a Claude Code session for one job application.
+def _prepare_documents(job: dict, worker_id: int) -> ApplicationDocuments:
+    """Create the job's Word files and the copies to upload.
+
+    The copies sit in the agent's working folder, because the Playwright MCP server
+    only uploads files from there.
+    """
+    worker_dir = reset_worker_dir(worker_id)
+    full_name = config.load_profile()["personal"]["full_name"]
+    docs = ApplicationDocuments(job, full_name, worker_dir / "upload")
+    docs.prepare_uploads()
+    return docs
+
+
+def parse_checks(output: str) -> list[str]:
+    """Answers the agent wants the person to double-check."""
+    checks = [m.strip() for m in re.findall(r"^[\s*`-]*CHECK:\s*(.+)$", output, re.MULTILINE)]
+    return list(dict.fromkeys(checks))[:30]
+
+
+def run_job(job: dict, port: int, agent_prompt: str, worker_id: int = 0,
+            model: str = "sonnet") -> tuple[str, int, list[str]]:
+    """Run one Claude Code session on an application.
 
     Returns:
-        Tuple of (status_string, duration_ms). Status is one of:
-        'applied', 'dry_run', 'expired', 'captcha', 'login_issue',
-        'failed:reason', or 'skipped'.
+        Tuple of (status_string, duration_ms, answers_to_check). Status is one of:
+        'ready_to_submit', 'captcha', 'login_issue', 'needs_human:reason', 'applied',
+        'expired', 'failed:reason', or 'skipped'.
     """
-    # Read tailored resume text
-    resume_path = job.get("tailored_resume_path")
-    txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
-    resume_text = ""
-    if txt_path and txt_path.exists():
-        resume_text = txt_path.read_text(encoding="utf-8")
-
-    # Build the prompt
-    agent_prompt = prompt_mod.build_prompt(
-        job=job,
-        tailored_resume=resume_text,
-        dry_run=dry_run,
-        worker_id=worker_id,
-    )
-
     # Write per-worker MCP config
     mcp_config_path = config.APP_DIR / f".mcp-apply-{worker_id}.json"
     mcp_config_path.write_text(json.dumps(_make_mcp_config(port)), encoding="utf-8")
 
-    # Build claude command
-    cmd = [
-        "claude",
-        "--model", model,
-        "-p",
-        "--mcp-config", str(mcp_config_path),
-        "--permission-mode", "bypassPermissions",
-        "--no-session-persistence",
-        "--disallowedTools", (
-            "mcp__gmail__draft_email,mcp__gmail__modify_email,"
-            "mcp__gmail__delete_email,mcp__gmail__download_attachment,"
-            "mcp__gmail__batch_modify_emails,mcp__gmail__batch_delete_emails,"
-            "mcp__gmail__create_label,mcp__gmail__update_label,"
-            "mcp__gmail__delete_label,mcp__gmail__get_or_create_label,"
-            "mcp__gmail__list_email_labels,mcp__gmail__create_filter,"
-            "mcp__gmail__list_filters,mcp__gmail__get_filter,"
-            "mcp__gmail__delete_filter"
-            # A dry run must never send an email application
-            + (",mcp__gmail__send_email" if dry_run else "")
-        ),
-        "--output-format", "stream-json",
-        "--verbose", "-",
-    ]
+    cmd = _claude_command(model, mcp_config_path)
 
     env = os.environ.copy()
     env.pop("CLAUDECODE", None)
     env.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
-    worker_dir = reset_worker_dir(worker_id)
+    worker_dir = config.APPLY_WORKER_DIR / f"worker-{worker_id}"
 
     update_state(worker_id, status="applying", job_title=job["title"],
                  company=job.get("site", ""), score=job.get("fit_score", 0),
@@ -465,7 +493,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         proc = None
 
         if returncode and returncode < 0:
-            return "skipped", int((time.time() - start) * 1000)
+            return "skipped", int((time.time() - start) * 1000), []
 
         output = "\n".join(text_parts)
         elapsed = int(time.time() - start)
@@ -484,17 +512,24 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         def _clean_reason(s: str) -> str:
             return re.sub(r'[*`"]+$', '', s).strip()
 
-        if dry_run and ("RESULT:DRY_RUN" in output or "RESULT:APPLIED" in output):
-            add_event(f"[W{worker_id}] DRY RUN OK ({elapsed}s): {job['title'][:30]}")
-            update_state(worker_id, status="done", last_action=f"dry run ok ({elapsed}s)")
-            return "dry_run", duration_ms
+        checks = parse_checks(output)
+
+        for result_status in ["READY_TO_SUBMIT", "NEEDS_HUMAN"]:
+            match = re.search(rf"RESULT:{result_status}(?::([^\n]*))?", output)
+            if match:
+                result = result_status.lower()
+                if result == "needs_human":
+                    result += f":{_clean_reason(match.group(1) or '') or 'something needs your attention'}"
+                add_event(f"[W{worker_id}] {result_status} ({elapsed}s): {job['title'][:30]}")
+                update_state(worker_id, status="waiting", last_action="waiting for you")
+                return result, duration_ms, checks
 
         for result_status in ["APPLIED", "EXPIRED", "CAPTCHA", "LOGIN_ISSUE"]:
             if f"RESULT:{result_status}" in output:
                 add_event(f"[W{worker_id}] {result_status} ({elapsed}s): {job['title'][:30]}")
                 update_state(worker_id, status=result_status.lower(),
                              last_action=f"{result_status} ({elapsed}s)")
-                return result_status.lower(), duration_ms
+                return result_status.lower(), duration_ms, checks
 
         if "RESULT:FAILED" in output:
             for out_line in output.split("\n"):
@@ -510,28 +545,28 @@ def run_job(job: dict, port: int, worker_id: int = 0,
                         add_event(f"[W{worker_id}] {reason.upper()} ({elapsed}s): {job['title'][:30]}")
                         update_state(worker_id, status=reason,
                                      last_action=f"{reason.upper()} ({elapsed}s)")
-                        return reason, duration_ms
+                        return reason, duration_ms, checks
                     add_event(f"[W{worker_id}] FAILED ({elapsed}s): {reason[:30]}")
                     update_state(worker_id, status="failed",
                                  last_action=f"FAILED: {reason[:25]}")
-                    return f"failed:{reason}", duration_ms
-            return "failed:unknown", duration_ms
+                    return f"failed:{reason}", duration_ms, checks
+            return "failed:unknown", duration_ms, checks
 
         add_event(f"[W{worker_id}] NO RESULT ({elapsed}s)")
         update_state(worker_id, status="failed", last_action=f"no result ({elapsed}s)")
-        return "failed:no_result_line", duration_ms
+        return "failed:no_result_line", duration_ms, checks
 
     except subprocess.TimeoutExpired:
         duration_ms = int((time.time() - start) * 1000)
         elapsed = int(time.time() - start)
         add_event(f"[W{worker_id}] TIMEOUT ({elapsed}s)")
         update_state(worker_id, status="failed", last_action=f"TIMEOUT ({elapsed}s)")
-        return "failed:timeout", duration_ms
+        return "failed:timeout", duration_ms, []
     except Exception as e:
         duration_ms = int((time.time() - start) * 1000)
         add_event(f"[W{worker_id}] ERROR: {str(e)[:40]}")
         update_state(worker_id, status="failed", last_action=f"ERROR: {str(e)[:25]}")
-        return f"failed:{str(e)[:100]}", duration_ms
+        return f"failed:{str(e)[:100]}", duration_ms, []
     finally:
         with _claude_lock:
             _claude_procs.pop(worker_id, None)
@@ -566,6 +601,78 @@ def _is_permanent_failure(result: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Hand-over to the person
+# ---------------------------------------------------------------------------
+
+def _handover_text(result: str) -> tuple[str, str] | None:
+    """(headline, instructions) if this result needs the person, otherwise None."""
+    if result.startswith("needs_human:"):
+        return "Your help is needed", result.split(":", 1)[1]
+    if result == "failed:stuck":
+        return "Your help is needed", "The assistant got stuck on this page."
+    return HANDOVER.get(result)
+
+
+def _ask_person(job: dict, headline: str, detail: str, checks: list[str],
+                docs: ApplicationDocuments, guard_off: bool) -> str:
+    """Notify the person and wait for their choice."""
+    notify(f"ApplyPilot: {headline}", f"{job['title']} ({job.get('site') or 'unknown site'})")
+    with _review_lock:
+        if _stop_event.is_set():
+            return review.LATER
+        _reviewing.set()
+        if _live:
+            _live.stop()
+        try:
+            return review.ask(Console(), job, f"{headline}. {detail}", checks, docs, guard_off)
+        finally:
+            _reviewing.clear()
+            if _live and not _stop_event.is_set():
+                _live.start()
+
+
+def finish_with_person(job: dict, result: str, checks: list[str], docs: ApplicationDocuments,
+                       port: int, worker_id: int, model: str) -> str:
+    """Let the person review, fix, re-upload and submit, for as long as they need.
+
+    Returns:
+        'submitted', 'later', 'skip', 'quit', or the agent's result if it doesn't need a person.
+    """
+    while True:
+        handover = _handover_text(result)
+        if handover is None:
+            return result
+        guard_off = guard.set_locked(port, False)
+        update_state(worker_id, status="waiting", last_action="waiting for you")
+        choice = _ask_person(job, *handover, checks, docs, guard_off)
+        if choice not in (review.CONTINUE, review.REUPLOAD):
+            return choice
+
+        # The agent must not get the window back while Submit still works
+        if not guard.set_locked(port, True):
+            result = "needs_human:ApplyPilot can't reach the Chrome window, so it can't carry on. Finish it yourself."
+            continue
+        try:
+            # Carrying on also picks up edits the person saved in the meantime
+            reupload = choice == review.REUPLOAD or bool(docs.changed())
+            if reupload:
+                docs.prepare_uploads()
+            followup = prompt_mod.build_followup_prompt(
+                job, docs, reupload=reupload, carry_on=choice == review.CONTINUE,
+            )
+        except Exception as e:
+            logger.debug("Could not read the documents", exc_info=True)
+            result = f"needs_human:Couldn't read your documents ({type(e).__name__}). Close them in Word and try again."
+            continue
+        result, _, new_checks = run_job(job, port, followup, worker_id=worker_id, model=model)
+        checks = list(dict.fromkeys(checks + new_checks))
+        if result == "ready_to_submit":
+            docs.mark_handed_over()
+        elif _handover_text(result) is None and result != "expired":
+            result = f"needs_human:That didn't work ({result.split(':', 1)[-1]}). Try again, or finish it yourself."
+
+
+# ---------------------------------------------------------------------------
 # Worker loop
 # ---------------------------------------------------------------------------
 
@@ -582,7 +689,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
         min_score: Minimum fit_score threshold.
         headless: Run Chrome headless.
         model: Claude model name.
-        dry_run: Don't click Submit.
+        dry_run: Fill in forms, then move on without waiting for the person.
 
     Returns:
         Tuple of (applied_count, failed_count).
@@ -625,16 +732,29 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
             add_event(f"[W{worker_id}] Launching Chrome...")
             chrome_proc = launch_chrome(worker_id, port=port, headless=headless)
 
-            result, duration_ms = run_job(job, port=port, worker_id=worker_id,
-                                            model=model, dry_run=dry_run)
+            docs = _prepare_documents(job, worker_id)
+            result, duration_ms, checks = run_job(
+                job, port, prompt_mod.build_prompt(job, docs, dry_run=dry_run),
+                worker_id=worker_id, model=model,
+            )
+            if not dry_run:
+                docs.mark_handed_over()
+                result = finish_with_person(job, result, checks, docs, port, worker_id, model)
 
             if result == "skipped":
                 release_lock(job["url"])
                 add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
                 continue
-            elif result == "dry_run":
-                mark_dry_run(job["url"])
-            elif result == "applied":
+            elif dry_run:
+                park(job["url"], "dry_run")
+                add_event(f"[W{worker_id}] Dry run: {result} - {job['title'][:30]}")
+            elif result in (review.LATER, review.QUIT):
+                park(job["url"], "later")
+                if result == review.QUIT:
+                    _stop_event.set()
+            elif result == review.SKIP:
+                mark_result(job["url"], "failed", "skipped by you", permanent=True, duration_ms=duration_ms)
+            elif result == review.SUBMITTED:
                 mark_result(job["url"], "applied", duration_ms=duration_ms)
                 applied += 1
                 update_state(worker_id, jobs_applied=applied,
@@ -663,6 +783,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
         finally:
             if chrome_proc:
                 cleanup_worker(worker_id, chrome_proc)
+            release_lock(job["url"])  # only does something if the run was cut short
 
         jobs_done += 1
         if target_url:
@@ -688,12 +809,12 @@ def main(limit: int = 1, target_url: str | None = None,
         min_score: Minimum fit_score threshold.
         headless: Run Chrome in headless mode.
         model: Claude model name.
-        dry_run: Don't click Submit.
+        dry_run: Fill in forms, then move on without waiting for the person.
         continuous: Run forever, polling for new jobs.
         poll_interval: Seconds between DB polls when queue is empty.
         workers: Number of parallel workers (default 1).
     """
-    global POLL_INTERVAL
+    global POLL_INTERVAL, _live
     POLL_INTERVAL = poll_interval
     _stop_event.clear()
 
@@ -720,6 +841,9 @@ def main(limit: int = 1, target_url: str | None = None,
 
     def _sigint_handler(sig, frame):
         nonlocal _ctrl_c_count
+        if _reviewing.is_set() and _ctrl_c_count == 0:
+            console.print("\n[yellow]Type a letter from the menu, or q to quit.[/yellow]")
+            return
         _ctrl_c_count += 1
         if _ctrl_c_count == 1:
             console.print("\n[yellow]Skipping current job(s)... (Ctrl+C again to STOP)[/yellow]")
@@ -742,6 +866,7 @@ def main(limit: int = 1, target_url: str | None = None,
 
     try:
         with Live(render_full(), console=console, refresh_per_second=2) as live:
+            _live = live
             # Daemon thread for display refresh only (no business logic)
             _dashboard_running = True
 
@@ -818,5 +943,5 @@ def main(limit: int = 1, target_url: str | None = None,
     finally:
         _stop_event.set()
         kill_all_chrome()
-        if dry_run:
-            reset_dry_runs()
+        _live = None
+        reset_parked()

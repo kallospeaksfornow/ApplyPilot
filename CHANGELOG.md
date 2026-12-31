@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`apply` never submits** - it fills in the form, notifies you and waits while you review and
+  submit. Submit buttons are blocked in Chrome while the agent is in control
+- **You solve CAPTCHAs** - ApplyPilot notifies you and carries on afterwards. CapSolver is gone
+- **Applications upload Word files** instead of PDFs, so what you edit is what gets sent
+
+### Added
+- **Editable documents** - each job has a folder with its resume and cover letter as `.docx`.
+  Edit, save and press `u` to replace the files on the application
+- **Notifications** on your computer, and on your phone through ntfy (`NTFY_TOPIC`)
+
 ### Fixed
 - **Install steps** - added `curl_cffi` (required by current python-jobspy) and
   `playwright install chromium` (required for PDFs)
@@ -15,9 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`boards` setting ignored** - the job boards listed in `searches.yaml` are now used
 - **`apply --url` found nothing** - it never matched a job that hadn't been attempted yet. It also
   no longer picks a job already marked as applied
-- **Dry run** - could send email applications and recorded jobs as applied. It now blocks sending
-  email, tells the agent not to submit or create accounts, and returns the jobs to the queue
+- **Dry run** - could send email applications and recorded jobs as applied. It now does neither
 - **Parallel apply** - workers shared one upload folder, so one job could get another's resume
+- **Same-title jobs** - two jobs with the same title from one job board overwrote each other's
+  resume and cover letter
+- **First run without a Chrome profile** - `apply` crashed if Chrome had never been opened
 
 ## [0.2.0] - 2026-02-17
 

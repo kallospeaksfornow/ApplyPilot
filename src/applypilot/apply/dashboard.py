@@ -101,6 +101,7 @@ _STATUS_STYLES: dict[str, str] = {
     "failed": "red",
     "expired": "dim red",
     "captcha": "magenta",
+    "waiting": "bold magenta",
     "login_issue": "red",
     "done": "bold",
 }
