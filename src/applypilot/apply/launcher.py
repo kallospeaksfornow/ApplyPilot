@@ -24,11 +24,11 @@ from pathlib import Path
 from rich.console import Console
 from rich.live import Live
 
-from applypilot import config
+from applypilot import config, learning
 from applypilot.notify import notify
 from applypilot.database import get_connection
 from applypilot.apply import guard, prompt as prompt_mod, review
-from applypilot.apply.documents import ApplicationDocuments
+from applypilot.apply.documents import COVER_LETTER, RESUME, ApplicationDocuments, has_edits
 from applypilot.apply.chrome import (
     launch_chrome, cleanup_worker, kill_all_chrome,
     reset_worker_dir, cleanup_on_exit, _kill_process_tree,
@@ -161,7 +161,8 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
             like = f"%{target_url.split('?')[0].rstrip('/')}%"
             row = conn.execute("""
                 SELECT url, title, site, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
+                       fit_score, location, full_description, cover_letter_path,
+                       tailored_at, cover_letter_at
                 FROM jobs
                 WHERE (url = ? OR application_url = ? OR application_url LIKE ? OR url LIKE ?)
                   AND tailored_resume_path IS NOT NULL
@@ -183,7 +184,8 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
                 params.extend(blocked_patterns)
             row = conn.execute(f"""
                 SELECT url, title, site, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
+                       fit_score, location, full_description, cover_letter_path,
+                       tailored_at, cover_letter_at
                 FROM jobs
                 WHERE tailored_resume_path IS NOT NULL
                   AND (apply_status IS NULL OR apply_status = 'failed')
@@ -355,6 +357,71 @@ def reset_failed() -> int:
 # ---------------------------------------------------------------------------
 # Per-job execution
 # ---------------------------------------------------------------------------
+
+_LEARNING_KINDS = {RESUME: learning.RESUME, COVER_LETTER: learning.COVER_LETTER}
+
+
+def learn_from(job: dict, docs: ApplicationDocuments, submitted: bool) -> None:
+    """Remember the person's version of each document for later applications.
+
+    An edited document is remembered as soon as it is uploaded, an unedited one only
+    when it is submitted. Problems here never affect the application itself.
+    """
+    from applypilot.apply.documents import read_text
+    try:
+        for kind, path in docs.files.items():
+            final = read_text(path)
+            if submitted or learning.find_changes(docs.drafts[kind], final):
+                learning.remember(get_connection(), job, _LEARNING_KINDS[kind], docs.drafts[kind], final)
+    except Exception:
+        logger.warning("Could not learn from the documents for %s", job["title"][:40], exc_info=True)
+
+
+def refresh_documents(job: dict) -> None:
+    """Rewrite documents that were made before the person's latest edits on other jobs.
+
+    Documents are usually written in one batch, so without this the edits on the first
+    application wouldn't reach the rest. Documents the person already changed are left
+    alone, and if rewriting fails the existing document is used.
+    """
+    from applypilot.scoring.cover_letter import generate_cover_letter
+    from applypilot.scoring.tailor import tailor_resume
+
+    conn = get_connection()
+    profile = config.load_profile()
+    full_name = profile["personal"]["full_name"]
+    for kind, path_column, time_column in (
+        (RESUME, "tailored_resume_path", "tailored_at"),
+        (COVER_LETTER, "cover_letter_path", "cover_letter_at"),
+    ):
+        lesson = _LEARNING_KINDS[kind]
+        if not job.get(path_column) or not learning.has_newer_edits(conn, job, lesson, job.get(time_column)):
+            continue
+        draft = Path(job[path_column]).with_suffix(".txt")
+        if not draft.exists() or has_edits(job, full_name, kind, draft):
+            continue
+        try:
+            resume_text = config.RESUME_PATH.read_text(encoding="utf-8")
+            learned = learning.guidance(conn, job, lesson)
+            if kind == RESUME:
+                text, report = tailor_resume(resume_text, job, profile, learned=learned)
+                if not report["status"].startswith("approved"):
+                    raise ValueError(report["status"])
+            else:
+                text = generate_cover_letter(resume_text, job, profile, learned=learned)
+                if not text.strip():
+                    raise ValueError("empty letter")
+        except Exception as e:
+            logger.warning("Could not update the %s with your latest edits: %s", lesson.replace("_", " "), e)
+            continue
+        draft.write_text(text, encoding="utf-8")
+        draft.with_suffix(".pdf").unlink(missing_ok=True)  # made from the old text
+        conn.execute(
+            f"UPDATE jobs SET {time_column} = ? WHERE url = ?",
+            (datetime.now(timezone.utc).isoformat(), job["url"]),
+        )
+        conn.commit()
+
 
 def _prepare_documents(job: dict, worker_id: int) -> ApplicationDocuments:
     """Create the job's Word files and the copies to upload.
@@ -668,6 +735,8 @@ def finish_with_person(job: dict, result: str, checks: list[str], docs: Applicat
         checks = list(dict.fromkeys(checks + new_checks))
         if result == "ready_to_submit":
             docs.mark_handed_over()
+            if reupload:
+                learn_from(job, docs, submitted=False)
         elif _handover_text(result) is None and result != "expired":
             result = f"needs_human:That didn't work ({result.split(':', 1)[-1]}). Try again, or finish it yourself."
 
@@ -732,6 +801,9 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
             add_event(f"[W{worker_id}] Launching Chrome...")
             chrome_proc = launch_chrome(worker_id, port=port, headless=headless)
 
+            update_state(worker_id, status="applying", job_title=job["title"], company=job.get("site", ""),
+                         score=job.get("fit_score", 0), last_action="preparing documents")
+            refresh_documents(job)
             docs = _prepare_documents(job, worker_id)
             result, duration_ms, checks = run_job(
                 job, port, prompt_mod.build_prompt(job, docs, dry_run=dry_run),
@@ -757,6 +829,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
             elif result == review.SUBMITTED:
                 mark_result(job["url"], "applied", duration_ms=duration_ms)
                 applied += 1
+                learn_from(job, docs, submitted=True)
                 update_state(worker_id, jobs_applied=applied,
                              jobs_done=applied + failed)
             else:

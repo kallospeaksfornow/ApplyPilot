@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from applypilot.config import COVER_LETTER_DIR, RESUME_PATH, load_profile
 from applypilot.database import get_connection, get_jobs_by_stage
 from applypilot.llm import get_client
+from applypilot.learning import COVER_LETTER, Guidance, guidance as learned_guidance
 from applypilot.scoring.validator import (
     BANNED_WORDS,
     LLM_LEAK_PHRASES,
@@ -121,6 +122,7 @@ def _strip_preamble(text: str) -> str:
 def generate_cover_letter(
     resume_text: str, job: dict, profile: dict,
     max_retries: int = 3, validation_mode: str = "normal",
+    learned: Guidance | None = None,
 ) -> str:
     """Generate a cover letter with fresh context on each retry + auto-sanitize.
 
@@ -133,6 +135,7 @@ def generate_cover_letter(
         profile:          User profile dict.
         max_retries:      Maximum retry attempts.
         validation_mode:  "strict", "normal", or "lenient".
+        learned:          What earlier applications teach about this letter.
 
     Returns:
         The cover letter text (best attempt even if validation failed).
@@ -147,7 +150,8 @@ def generate_cover_letter(
     avoid_notes: list[str] = []
     letter = ""
     client = get_client()
-    cl_prompt_base = _build_cover_letter_prompt(profile)
+    learned = learned or Guidance()
+    cl_prompt_base = _build_cover_letter_prompt(profile) + learned.prompt
 
     for attempt in range(max_retries + 1):
         # Fresh conversation every attempt
@@ -168,9 +172,12 @@ def generate_cover_letter(
 
         letter = client.chat(messages, max_tokens=1024, temperature=0.7)
         letter = sanitize_text(letter)  # auto-fix em dashes, smart quotes
-        letter = _strip_preamble(letter)  # remove any "Here is the letter:" prefix
+        if not learned.approved or learned.approved.lower().startswith("dear"):
+            letter = _strip_preamble(letter)  # remove any "Here is the letter:" prefix
 
-        validation = validate_cover_letter(letter, mode=validation_mode)
+        validation = validate_cover_letter(
+            letter, mode=validation_mode, approved=learned.approved, own_text=learned.own_text,
+        )
         if validation["passed"]:
             return letter
 
@@ -236,7 +243,8 @@ def run_cover_letters(min_score: int = 7, limit: int = 20,
         completed += 1
         try:
             letter = generate_cover_letter(resume_text, job, profile,
-                                          validation_mode=validation_mode)
+                                          validation_mode=validation_mode,
+                                          learned=learned_guidance(conn, job, COVER_LETTER))
 
             # Build safe filename prefix
             safe_title = re.sub(r"[^\w\s-]", "", job["title"])[:50].strip().replace(" ", "_")

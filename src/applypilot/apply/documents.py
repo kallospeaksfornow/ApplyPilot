@@ -18,7 +18,8 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 
-from applypilot import config
+from applypilot import config, learning
+from applypilot.scoring.sections import canonical, split_sections
 
 logger = logging.getLogger(__name__)
 
@@ -49,41 +50,34 @@ def _new_document() -> Document:
 def write_resume(text: str, path: Path) -> None:
     """Turn a plain-text tailored resume into a Word file."""
     doc = _new_document()
-    lines = [line.strip() for line in text.strip().splitlines()]
-    in_header = True
-    after_gap = True  # the next plain line starts a new entry
-    section = ""
-    for i, line in enumerate(lines):
-        if not line:
-            after_gap = True
-            continue
-        is_heading = i > 0 and len(line) > 3 and line == line.upper() and line[0].isalpha() and "@" not in line
-        if is_heading and (not in_header or line == "SUMMARY"):
-            in_header = False
-            section = line
-            heading = doc.add_paragraph()
-            heading.paragraph_format.space_before = Pt(10)
-            heading.paragraph_format.keep_with_next = True
-            run = heading.add_run(line)
+    header, sections = split_sections(text)
+    for i, line in enumerate(header):
+        para = doc.add_paragraph()
+        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = para.add_run(line)
+        if i == 0:
             run.bold = True
-            run.font.color.rgb = RGBColor(0x1A, 0x3A, 0x5C)
-            after_gap = True
-        elif in_header:
-            para = doc.add_paragraph()
-            para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = para.add_run(line)
-            if i == 0:
-                run.bold = True
-                run.font.size = Pt(18)
-        elif line.startswith(("- ", "\u2022 ")):
-            doc.add_paragraph(line[2:].strip(), style="List Bullet")
-            after_gap = True
-        else:
-            para = doc.add_paragraph()
-            is_entry = after_gap and section in ("EXPERIENCE", "PROJECTS")
-            para.add_run(line).bold = is_entry
-            para.paragraph_format.keep_with_next = is_entry
-            after_gap = False
+            run.font.size = Pt(18)
+    for heading, lines in sections:
+        para = doc.add_paragraph()
+        para.paragraph_format.space_before = Pt(10)
+        para.paragraph_format.keep_with_next = True
+        run = para.add_run(heading)
+        run.bold = True
+        run.font.color.rgb = RGBColor(0x1A, 0x3A, 0x5C)
+        new_entry = canonical(heading) in ("EXPERIENCE", "PROJECTS")
+        starts_entry = new_entry
+        for line in lines:
+            if not line:
+                starts_entry = new_entry
+            elif line.startswith(("- ", "\u2022 ")):
+                doc.add_paragraph(line[2:].strip(), style="List Bullet")
+                starts_entry = new_entry
+            else:
+                para = doc.add_paragraph()
+                para.add_run(line).bold = starts_entry
+                para.paragraph_format.keep_with_next = starts_entry
+                starts_entry = False
     doc.save(str(path))
 
 
@@ -134,16 +128,32 @@ def _to_pdf(docx: Path, pdf: Path) -> bool:
             return False
 
 
+def _folder(job: dict) -> Path:
+    key = hashlib.sha256(job["url"].encode()).hexdigest()[:8]
+    return config.DOCUMENTS_DIR / f"{_slug(job.get('title') or 'job')}-{key}"
+
+
+def has_edits(job: dict, full_name: str, kind: str, draft: Path) -> bool:
+    """True if the person already changed this document, or if that can't be ruled out."""
+    path = _folder(job) / f"{_slug(full_name)}_{kind}.docx"
+    if not path.exists():
+        return False
+    try:
+        return bool(learning.find_changes(draft.read_text(encoding="utf-8"), read_text(path)))
+    except Exception:  # damaged or locked file: leave it alone
+        return True
+
+
 class ApplicationDocuments:
     """The Word files for one job, and the copies prepared for upload."""
 
     def __init__(self, job: dict, full_name: str, upload_dir: Path) -> None:
-        key = hashlib.sha256(job["url"].encode()).hexdigest()[:8]
-        self.folder = config.DOCUMENTS_DIR / f"{_slug(job.get('title') or 'job')}-{key}"
+        self.folder = _folder(job)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.upload_dir = upload_dir
         self.name = _slug(full_name)
         self.files: dict[str, Path] = {}
+        self.drafts: dict[str, str] = {}
         self.uploads: dict[str, dict[str, Path]] = {}
         self._handed_over: dict[str, str] = {}
 
@@ -163,6 +173,7 @@ class ApplicationDocuments:
         if not path.exists():
             writer(source.read_text(encoding="utf-8"), path)
         self.files[kind] = path
+        self.drafts[kind] = source.read_text(encoding="utf-8")
 
     def prepare_uploads(self) -> None:
         """Copy the saved Word files to the upload folder, with PDFs where possible."""

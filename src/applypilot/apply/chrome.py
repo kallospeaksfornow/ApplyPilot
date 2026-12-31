@@ -283,9 +283,6 @@ def kill_all_chrome() -> None:
             _kill_process_tree(proc.pid)
         _kill_on_port(BASE_CDP_PORT + wid)
 
-    # Sweep base port in case of zombies
-    _kill_on_port(BASE_CDP_PORT)
-
 
 def reset_worker_dir(worker_id: int) -> Path:
     """Wipe and recreate a worker's isolated working directory.
@@ -307,7 +304,9 @@ def reset_worker_dir(worker_id: int) -> Path:
 
 
 def cleanup_on_exit() -> None:
-    """Atexit handler: kill all Chrome processes and sweep CDP ports.
+    """Atexit handler: kill the Chrome processes this command started.
+
+    Never touch other ones: another ApplyPilot window may hold an application under review.
 
     Register this with atexit.register() at application startup.
     """
@@ -319,6 +318,3 @@ def cleanup_on_exit() -> None:
         if proc.poll() is None:
             _kill_process_tree(proc.pid)
         _kill_on_port(BASE_CDP_PORT + wid)
-
-    # Sweep base port for any orphan
-    _kill_on_port(BASE_CDP_PORT)

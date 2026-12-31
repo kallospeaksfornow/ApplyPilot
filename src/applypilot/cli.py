@@ -262,6 +262,36 @@ def apply(
 
 
 @app.command()
+def learned(
+    forget: Optional[str] = typer.Option(None, "--forget", help="Forget what was learned from this job URL."),
+) -> None:
+    """Show what ApplyPilot learned from the documents you edited and submitted."""
+    _bootstrap()
+
+    from applypilot import learning
+    from applypilot.database import get_connection
+
+    conn = get_connection()
+    if forget:
+        count = learning.forget(conn, forget)
+        console.print(f"Forgot {count} document(s)." if count else "Nothing was learned from that URL.")
+        return
+    rows = learning.learned(conn)
+    if not rows:
+        console.print("Nothing yet. ApplyPilot learns when you upload an edited document or submit an application.")
+    for row in rows:
+        console.print(f"\n{row['title']} - {row['kind'].replace('_', ' ')}", style="bold", markup=False)
+        console.print(row["url"], style="dim", markup=False)
+        if not row["changes"]:
+            console.print("  Submitted without changes")
+        for change in row["changes"]:
+            for line in change["removed"]:
+                console.print(f"  - {line}", style="red", markup=False, highlight=False)
+            for line in change["wrote"]:
+                console.print(f"  + {line}", style="green", markup=False, highlight=False)
+
+
+@app.command()
 def status() -> None:
     """Show pipeline statistics from the database."""
     _bootstrap()

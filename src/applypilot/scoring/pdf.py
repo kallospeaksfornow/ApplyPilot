@@ -5,9 +5,12 @@ and exports to PDF using headless Chromium via Playwright.
 """
 
 import logging
+import re
+from html import escape
 from pathlib import Path
 
 from applypilot.config import TAILORED_DIR
+from applypilot.scoring.sections import canonical, split_sections
 
 log = logging.getLogger(__name__)
 
@@ -26,17 +29,7 @@ def parse_resume(text: str) -> dict:
     Returns:
         {"name": str, "title": str, "location": str, "contact": str, "sections": dict}
     """
-    lines = [line.rstrip() for line in text.strip().split("\n")]
-
-    # Header: first few lines before SUMMARY
-    header_lines: list[str] = []
-    body_start = 0
-    for i, line in enumerate(lines):
-        if line.strip().upper() == "SUMMARY":
-            body_start = i
-            break
-        if line.strip():
-            header_lines.append(line.strip())
+    header_lines, split = split_sections(text)
 
     name = header_lines[0] if len(header_lines) > 0 else ""
     title = header_lines[1] if len(header_lines) > 1 else ""
@@ -53,30 +46,7 @@ def parse_resume(text: str) -> dict:
         else:
             location = header_lines[2]
 
-    # Split body into sections by ALL-CAPS headers
-    sections: dict[str, str] = {}
-    current_section: str | None = None
-    current_lines: list[str] = []
-
-    for line in lines[body_start:]:
-        stripped = line.strip()
-        # Detect section headers (all caps, no leading dash/bullet, longer than 3 chars)
-        if (
-            stripped
-            and stripped == stripped.upper()
-            and not stripped.startswith("-")
-            and len(stripped) > 3
-            and not stripped.startswith("\u2022")
-        ):
-            if current_section:
-                sections[current_section] = "\n".join(current_lines).strip()
-            current_section = stripped
-            current_lines = []
-        else:
-            current_lines.append(line)
-
-    if current_section:
-        sections[current_section] = "\n".join(current_lines).strip()
+    sections = {heading: "\n".join(lines).strip() for heading, lines in split}
 
     return {
         "name": name,
@@ -157,57 +127,42 @@ def build_html(resume: dict) -> str:
     Returns:
         Complete HTML string ready for PDF rendering.
     """
-    sections = resume["sections"]
+    if not resume["sections"]:
+        raise ValueError("No resume sections found")
 
-    # Skills
-    skills_html = ""
-    if "TECHNICAL SKILLS" in sections:
-        skills = parse_skills(sections["TECHNICAL SKILLS"])
-        rows = ""
-        for cat, val in skills:
-            rows += f'<div class="skill-row"><span class="skill-cat">{cat}:</span> {val}</div>\n'
-        skills_html = f'<div class="section"><div class="section-title">Technical Skills</div>{rows}</div>'
+    def block(heading: str, inner: str) -> str:
+        return f'<div class="section"><div class="section-title">{escape(heading)}</div>{inner}</div>'
 
-    # Experience
-    exp_html = ""
-    if "EXPERIENCE" in sections:
-        entries = parse_entries(sections["EXPERIENCE"])
-        items = ""
-        for e in entries:
-            bullets = "".join(f"<li>{b}</li>" for b in e["bullets"])
-            subtitle = f'<div class="entry-subtitle">{e["subtitle"]}</div>' if e["subtitle"] else ""
-            items += f'<div class="entry"><div class="entry-title">{e["title"]}</div>{subtitle}<ul>{bullets}</ul></div>'
-        exp_html = f'<div class="section"><div class="section-title">Experience</div>{items}</div>'
-
-    # Projects
-    proj_html = ""
-    if "PROJECTS" in sections:
-        entries = parse_entries(sections["PROJECTS"])
-        items = ""
-        for e in entries:
-            bullets = "".join(f"<li>{b}</li>" for b in e["bullets"])
-            subtitle = f'<div class="entry-subtitle">{e["subtitle"]}</div>' if e["subtitle"] else ""
-            items += f'<div class="entry"><div class="entry-title">{e["title"]}</div>{subtitle}<ul>{bullets}</ul></div>'
-        proj_html = f'<div class="section"><div class="section-title">Projects</div>{items}</div>'
-
-    # Education
-    edu_html = ""
-    if "EDUCATION" in sections:
-        edu_text = sections["EDUCATION"].strip()
-        edu_html = f'<div class="section"><div class="section-title">Education</div><div class="edu">{edu_text}</div></div>'
-
-    # Summary
-    summary_html = ""
-    if "SUMMARY" in sections:
-        summary_html = f'<div class="section"><div class="section-title">Summary</div><div class="summary">{sections["SUMMARY"].strip()}</div></div>'
+    blocks = []
+    for heading, text in resume["sections"].items():
+        kind = canonical(heading)
+        if kind == "TECHNICAL SKILLS" and parse_skills(text):
+            inner = "".join(
+                f'<div class="skill-row"><span class="skill-cat">{escape(cat)}:</span> {escape(val)}</div>'
+                for cat, val in parse_skills(text)
+            )
+        elif kind in ("EXPERIENCE", "PROJECTS"):
+            inner = ""
+            for e in parse_entries(text):
+                bullets = "".join(f"<li>{escape(b)}</li>" for b in e["bullets"])
+                subtitle = f'<div class="entry-subtitle">{escape(e["subtitle"])}</div>' if e["subtitle"] else ""
+                inner += f'<div class="entry"><div class="entry-title">{escape(e["title"])}</div>{subtitle}<ul>{bullets}</ul></div>'
+        else:
+            css = "edu" if kind == "EDUCATION" else "summary"
+            inner = "".join(
+                f'<ul><li>{escape(line[2:])}</li></ul>' if line.startswith("- ") else f'<div class="{css}">{escape(line)}</div>'
+                for line in text.splitlines() if line
+            )
+        blocks.append(block(heading, inner))
+    sections_html = "\n".join(blocks)
 
     # Contact line parsing
     contact = resume["contact"]
-    contact_parts = [p.strip() for p in contact.split("|")] if contact else []
+    contact_parts = [p.strip() for p in escape(contact).split("|")] if contact else []
     contact_html = " &nbsp;|&nbsp; ".join(contact_parts)
 
     # Location line (may be empty)
-    location_html = f'<div class="location">{resume["location"]}</div>' if resume["location"] else ""
+    location_html = f'<div class="location">{escape(resume["location"])}</div>' if resume["location"] else ""
 
     return f"""<!DOCTYPE html>
 <html>
@@ -317,18 +272,27 @@ li {{
 </head>
 <body>
 <div class="header">
-    <div class="name">{resume['name']}</div>
-    <div class="title">{resume['title']}</div>
+    <div class="name">{escape(resume['name'])}</div>
+    <div class="title">{escape(resume['title'])}</div>
     {location_html}
     <div class="contact">{contact_html}</div>
 </div>
-{summary_html}
-{skills_html}
-{exp_html}
-{proj_html}
-{edu_html}
+{sections_html}
 </body>
 </html>"""
+
+
+def build_letter_html(text: str) -> str:
+    """Build cover letter HTML from plain text, one paragraph per block."""
+    paragraphs = "".join(
+        f"<p>{escape(block.strip()).replace(chr(10), '<br>')}</p>" for block in re.split(r"\n\s*\n", text.strip())
+    )
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+@page {{ size: letter; margin: 1in; }}
+body {{ font-family: 'Calibri', 'Segoe UI', Arial, sans-serif; font-size: 11pt; line-height: 1.45; color: #1a1a1a; }}
+p {{ margin: 0 0 11pt; }}
+</style></head><body>{paragraphs}</body></html>"""
 
 
 # ── PDF Renderer ─────────────────────────────────────────────────────────
@@ -373,8 +337,10 @@ def convert_to_pdf(
     """
     text_path = Path(text_path)
     text = text_path.read_text(encoding="utf-8")
-    resume = parse_resume(text)
-    html = build_html(resume)
+    if text_path.stem.endswith("_CL"):
+        html = build_letter_html(text)
+    else:
+        html = build_html(parse_resume(text))
 
     if html_only:
         out = output_path or text_path.with_suffix(".html")

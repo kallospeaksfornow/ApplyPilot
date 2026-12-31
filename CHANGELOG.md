@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Applications upload Word files** instead of PDFs, so what you edit is what gets sent
 
 ### Added
+- **Learns from your edits** - when you upload an edited document or submit an application, the
+  final version and your changes are remembered. New resumes and cover letters start from the
+  approved version for a similar job and follow the preferences behind earlier edits. Documents
+  that are already written but not yet used are rewritten first. `applypilot learned` shows
+  what was learned, `--forget URL` removes it
 - **Editable documents** - each job has a folder with its resume and cover letter as `.docx`.
   Edit, save and press `u` to replace the files on the application
 - **Notifications** on your computer, and on your phone through ntfy (`NTFY_TOPIC`)
@@ -30,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Parallel apply** - workers shared one upload folder, so one job could get another's resume
 - **Same-title jobs** - two jobs with the same title from one job board overwrote each other's
   resume and cover letter
+- **Commands closed each other's Chrome** - for example, `apply --mark-applied` in a second window
+  closed the application being filled in
+- **Resumes without projects** always failed validation
+- **Cover letter PDFs were cut off** after the first few lines
 - **First run without a Chrome profile** - `apply` crashed if Chrome had never been opened
 
 ## [0.2.0] - 2026-02-17

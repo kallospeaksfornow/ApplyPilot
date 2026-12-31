@@ -152,7 +152,7 @@ Claude Code opens the application in Chrome, fills in the form, uploads the resu
 - **a CAPTCHA appears**
 - **it needs you for something else**, such as signing in
 
-Keep the terminal window open. It lists the answers to double-check and waits for you to type a letter:
+Keep the terminal window open, and run only one `applypilot apply` at a time. The terminal lists the answers to double-check and waits for you to type a letter:
 
 | Key | What it does |
 |-----|--------------|
@@ -164,6 +164,8 @@ Keep the terminal window open. It lists the answers to double-check and waits fo
 | `q` | Quits |
 
 Your documents are kept in `~/.applypilot/documents/`, one folder per job.
+
+**It learns from your edits.** When you upload a document you changed, or press `s`, ApplyPilot remembers the final version and what you changed. For the next similar job it starts from the version you approved. For other jobs it still follows the preferences behind your edits, for example wording you always replace. Resumes and cover letters that were written earlier are rewritten with what it learned before they are used, unless you already edited them. `applypilot learned` shows what it remembers, and `applypilot learned --forget URL` removes one job's lessons.
 
 **What stops it from submitting:** the agent is told not to, a script in Chrome blocks clicks on submit buttons while the agent is in control, and it has no tool for sending email. The script recognizes English button text, so on sites in other languages only the instruction applies.
 
@@ -197,6 +199,7 @@ applypilot apply --dry-run              # Fill forms, don't wait for you
 applypilot apply --continuous           # Run forever, polling for new jobs
 applypilot apply --dry-run --headless   # Same, with the browser hidden
 applypilot apply --url URL              # Apply to a specific job
+applypilot learned                      # Show what it learned from your edits
 applypilot status                       # Pipeline statistics
 applypilot dashboard                    # Open HTML results dashboard
 ```
