@@ -5,6 +5,20 @@ All notable changes to ApplyPilot will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Install steps** - added `curl_cffi` (required by current python-jobspy) and
+  `playwright install chromium` (required for PDFs)
+- **Local jobs dropped** - the location patterns in `searches.example.yaml` were never read, and
+  a config without any (such as the wizard's) rejected every job that wasn't remote
+- **`boards` setting ignored** - the job boards listed in `searches.yaml` are now used
+- **`apply --url` found nothing** - it never matched a job that hadn't been attempted yet. It also
+  no longer picks a job already marked as applied
+- **Dry run** - could send email applications and recorded jobs as applied. It now blocks sending
+  email, tells the agent not to submit or create accounts, and returns the jobs to the queue
+- **Parallel apply** - workers shared one upload folder, so one job could get another's resume
+
 ## [0.2.0] - 2026-02-17
 
 ### Added

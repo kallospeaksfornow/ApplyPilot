@@ -113,6 +113,19 @@ def load_search_config() -> dict:
     return yaml.safe_load(SEARCH_CONFIG_PATH.read_text(encoding="utf-8"))
 
 
+def load_location_filter(search_cfg: dict) -> tuple[list[str], list[str]]:
+    """Return (accept, reject) location patterns from the search config.
+
+    Supports the top-level `location_accept` / `location_reject_non_remote` keys
+    and the nested `location.accept_patterns` / `location.reject_patterns` form
+    used by searches.example.yaml. An empty accept list means "no restriction".
+    """
+    nested = search_cfg.get("location") or {}
+    accept = search_cfg.get("location_accept") or nested.get("accept_patterns") or []
+    reject = search_cfg.get("location_reject_non_remote") or nested.get("reject_patterns") or []
+    return accept, reject
+
+
 def load_sites_config() -> dict:
     """Load sites.yaml configuration (sites list, manual_ats, blocked, etc.)."""
     import yaml

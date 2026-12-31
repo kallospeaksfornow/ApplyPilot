@@ -111,7 +111,7 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
                 FROM jobs
                 WHERE (url = ? OR application_url = ? OR application_url LIKE ? OR url LIKE ?)
                   AND tailored_resume_path IS NOT NULL
-                  AND apply_status != 'in_progress'
+                  AND (apply_status IS NULL OR apply_status NOT IN ('in_progress', 'applied'))
                 LIMIT 1
             """, (target_url, target_url, like, like)).fetchone()
         else:
@@ -228,7 +228,7 @@ def gen_prompt(target_url: str, min_score: int = 7,
     if txt_path and txt_path.exists():
         resume_text = txt_path.read_text(encoding="utf-8")
 
-    prompt = prompt_mod.build_prompt(job=job, tailored_resume=resume_text)
+    prompt = prompt_mod.build_prompt(job=job, tailored_resume=resume_text, worker_id=worker_id)
 
     # Release the lock so the job stays available
     release_lock(job["url"])
@@ -272,6 +272,22 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
     conn.commit()
 
 
+def reset_dry_runs() -> None:
+    """Put dry-run jobs back in the queue so they can be applied to for real."""
+    conn = get_connection()
+    conn.execute("UPDATE jobs SET apply_status = NULL WHERE apply_status = 'dry_run'")
+    conn.commit()
+
+
+def mark_dry_run(url: str) -> None:
+    """Park a job for the rest of a dry run without counting it as applied."""
+    conn = get_connection()
+    conn.execute(
+        "UPDATE jobs SET apply_status = 'dry_run', agent_id = NULL WHERE url = ?", (url,)
+    )
+    conn.commit()
+
+
 def reset_failed() -> int:
     """Reset all failed jobs so they can be retried.
 
@@ -300,7 +316,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
 
     Returns:
         Tuple of (status_string, duration_ms). Status is one of:
-        'applied', 'expired', 'captcha', 'login_issue',
+        'applied', 'dry_run', 'expired', 'captcha', 'login_issue',
         'failed:reason', or 'skipped'.
     """
     # Read tailored resume text
@@ -315,6 +331,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         job=job,
         tailored_resume=resume_text,
         dry_run=dry_run,
+        worker_id=worker_id,
     )
 
     # Write per-worker MCP config
@@ -338,6 +355,8 @@ def run_job(job: dict, port: int, worker_id: int = 0,
             "mcp__gmail__list_email_labels,mcp__gmail__create_filter,"
             "mcp__gmail__list_filters,mcp__gmail__get_filter,"
             "mcp__gmail__delete_filter"
+            # A dry run must never send an email application
+            + (",mcp__gmail__send_email" if dry_run else "")
         ),
         "--output-format", "stream-json",
         "--verbose", "-",
@@ -464,6 +483,11 @@ def run_job(job: dict, port: int, worker_id: int = 0,
 
         def _clean_reason(s: str) -> str:
             return re.sub(r'[*`"]+$', '', s).strip()
+
+        if dry_run and ("RESULT:DRY_RUN" in output or "RESULT:APPLIED" in output):
+            add_event(f"[W{worker_id}] DRY RUN OK ({elapsed}s): {job['title'][:30]}")
+            update_state(worker_id, status="done", last_action=f"dry run ok ({elapsed}s)")
+            return "dry_run", duration_ms
 
         for result_status in ["APPLIED", "EXPIRED", "CAPTCHA", "LOGIN_ISSUE"]:
             if f"RESULT:{result_status}" in output:
@@ -608,6 +632,8 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
                 release_lock(job["url"])
                 add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
                 continue
+            elif result == "dry_run":
+                mark_dry_run(job["url"])
             elif result == "applied":
                 mark_result(job["url"], "applied", duration_ms=duration_ms)
                 applied += 1
@@ -792,3 +818,5 @@ def main(limit: int = 1, target_url: str | None = None,
     finally:
         _stop_event.set()
         kill_all_chrome()
+        if dry_run:
+            reset_dry_runs()

@@ -417,9 +417,18 @@ If CapSolver genuinely failed (errorId > 0):
 4. All else fails -> Output RESULT:CAPTCHA."""
 
 
+_DRY_RUN_RULES = """== DRY RUN (overrides every other instruction in this prompt) ==
+This is a rehearsal. Nothing may be sent to the employer.
+- NEVER click the final Submit/Apply button, including after solving a CAPTCHA.
+- NEVER send an email. Email-only application -> output RESULT:DRY_RUN and stop.
+- NEVER create an account. Account needed -> output RESULT:FAILED:account_required and stop.
+- When the form is filled and reviewed, output RESULT:DRY_RUN. Never output RESULT:APPLIED."""
+
+
 def build_prompt(job: dict, tailored_resume: str,
                  cover_letter: str | None = None,
-                 dry_run: bool = False) -> str:
+                 dry_run: bool = False,
+                 worker_id: int = 0) -> str:
     """Build the full instruction prompt for the apply agent.
 
     Loads the user profile and search config internally. All personal data
@@ -430,7 +439,9 @@ def build_prompt(job: dict, tailored_resume: str,
              application_url, fit_score, tailored_resume_path).
         tailored_resume: Plain-text content of the tailored resume.
         cover_letter: Optional plain-text cover letter content.
-        dry_run: If True, tell the agent not to click Submit.
+        dry_run: If True, tell the agent not to submit anything.
+        worker_id: Worker running this job. Keeps upload files separate, so
+            parallel workers can't overwrite each other's resume.
 
     Returns:
         Complete prompt string for the AI agent.
@@ -451,7 +462,7 @@ def build_prompt(job: dict, tailored_resume: str,
     # Copy to a clean filename for upload (recruiters see the filename)
     full_name = personal["full_name"]
     name_slug = full_name.replace(" ", "_")
-    dest_dir = config.APPLY_WORKER_DIR / "current"
+    dest_dir = config.APPLY_WORKER_DIR / f"upload-{worker_id}"
     dest_dir.mkdir(parents=True, exist_ok=True)
     upload_pdf = dest_dir / f"{name_slug}_Resume.pdf"
     shutil.copy(str(src_pdf), str(upload_pdf))
@@ -509,7 +520,7 @@ def build_prompt(job: dict, tailored_resume: str,
 
     # Dry-run: override submit instruction
     if dry_run:
-        submit_instruction = "IMPORTANT: Do NOT click the final Submit/Apply button. Review the form, verify all fields, then output RESULT:APPLIED with a note that this was a dry run."
+        submit_instruction = "IMPORTANT: Do NOT click the final Submit/Apply button. Review the form, verify all fields, then output RESULT:DRY_RUN."
     else:
         submit_instruction = "BEFORE clicking Submit/Apply, take a snapshot and review EVERY field on the page. Verify all data matches the APPLICANT PROFILE and TAILORED RESUME -- name, email, phone, location, work auth, resume uploaded, cover letter if applicable. If anything is wrong or missing, fix it FIRST. Only click Submit after confirming everything is correct."
 
@@ -620,5 +631,8 @@ RESULT:FAILED:reason -- any other failure (brief reason)
 - Job is closed/expired/page says "no longer accepting" -> RESULT:EXPIRED
 - Page is broken/500 error/blank -> RESULT:FAILED:page_error
 Stop immediately. Output your RESULT code. Do not loop."""
+
+    if dry_run:
+        prompt = f"{_DRY_RUN_RULES}\n\n{prompt}\n\n{_DRY_RUN_RULES}"
 
     return prompt

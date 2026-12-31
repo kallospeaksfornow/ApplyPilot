@@ -81,9 +81,7 @@ def _load_location_config(search_cfg: dict) -> tuple[list[str], list[str]]:
 
     Falls back to sensible defaults if not defined in the YAML.
     """
-    accept = search_cfg.get("location_accept", [])
-    reject = search_cfg.get("location_reject_non_remote", [])
-    return accept, reject
+    return config.load_location_filter(search_cfg)
 
 
 def _location_ok(location: str | None, accept: list[str], reject: list[str]) -> bool:
@@ -111,8 +109,8 @@ def _location_ok(location: str | None, accept: list[str], reject: list[str]) -> 
         if a.lower() in loc:
             return True
 
-    # No match -- reject unknown
-    return False
+    # No match -- reject, unless no accept list was configured
+    return not accept
 
 
 # -- DB storage (JobSpy DataFrame -> SQLite) ---------------------------------
@@ -461,7 +459,7 @@ def run_discovery(cfg: dict | None = None) -> dict:
         return {"new": 0, "existing": 0, "errors": 0, "db_total": 0, "queries": 0}
 
     proxy = cfg.get("proxy")
-    sites = cfg.get("sites")
+    sites = cfg.get("sites") or cfg.get("boards")
     results_per_site = cfg.get("defaults", {}).get("results_per_site", 100)
     hours_old = cfg.get("defaults", {}).get("hours_old", 72)
     tiers = cfg.get("tiers")
