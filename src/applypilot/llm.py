@@ -2,7 +2,7 @@
 Unified LLM client for ApplyPilot.
 
 Auto-detects provider from environment:
-  GEMINI_API_KEY  -> Google Gemini (default: gemini-2.0-flash)
+  GEMINI_API_KEY  -> Google Gemini (default: gemini-3.6-flash)
   OPENAI_API_KEY  -> OpenAI (default: gpt-4o-mini)
   LLM_URL         -> Local llama.cpp / Ollama compatible endpoint
 
@@ -35,7 +35,7 @@ def _detect_provider() -> tuple[str, str, str]:
     if gemini_key and not local_url:
         return (
             "https://generativelanguage.googleapis.com/v1beta/openai",
-            model_override or "gemini-2.0-flash",
+            model_override or "gemini-3.6-flash",
             gemini_key,
         )
 
@@ -70,6 +70,10 @@ _TIMEOUT = 120  # seconds
 # Gemini free tier is 15 RPM = 4s minimum between requests; 10s gives headroom.
 _RATE_LIMIT_BASE_WAIT = 10
 
+
+# Newer Gemini models think before they answer, which can use up the output limit and
+# leave the answer empty. This adds room for it.
+_GEMINI_THINKING_TOKENS = 4096
 
 _GEMINI_COMPAT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 _GEMINI_NATIVE_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -127,7 +131,7 @@ class LLMClient:
             "contents": contents,
             "generationConfig": {
                 "temperature": temperature,
-                "maxOutputTokens": max_tokens,
+                "maxOutputTokens": max_tokens + _GEMINI_THINKING_TOKENS,
             },
         }
         if system_parts:
@@ -163,6 +167,10 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if self._is_gemini:
+            payload["max_tokens"] += _GEMINI_THINKING_TOKENS
+            if not self.model.startswith("gemini-2.0"):
+                payload["reasoning_effort"] = "low"
 
         resp = self._client.post(
             f"{self.base_url}/chat/completions",
@@ -181,7 +189,10 @@ class LLMClient:
     def _handle_compat_response(resp: httpx.Response) -> str:
         resp.raise_for_status()
         data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        content = data["choices"][0]["message"].get("content")
+        if not content:
+            raise RuntimeError("The AI returned an empty answer")
+        return content
 
     # -- public API ---------------------------------------------------------
 

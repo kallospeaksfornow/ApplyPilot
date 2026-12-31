@@ -24,12 +24,22 @@ https://github.com/user-attachments/assets/7ee3417f-43d4-4245-9952-35df1e77f2df
 
 This version never submits an application for you. ApplyPilot is a 6-stage job application pipeline. It discovers jobs across 5+ boards, scores them against your resume with AI, tailors your resume per job, writes cover letters, and **fills in the application form**. It then notifies you, so you can check it, edit the Word documents and click Submit yourself.
 
-Three commands. That's it.
+## Start it without a terminal
+
+1. Install [Python 3.11 or newer](https://www.python.org/downloads/), [Google Chrome](https://www.google.com/chrome/), [Node.js](https://nodejs.org/) and [Claude Code](https://claude.com/claude-code). Open Claude Code once and sign in.
+2. On this repository's page, choose **Code**, then **Download ZIP**, and unzip it.
+3. Open `start-windows.bat` on Windows or `start-mac.command` on a Mac. The first start installs everything and takes a few minutes. Your computer may warn about a downloaded file and ask you to confirm.
+4. ApplyPilot opens in your browser. Fill in **Setup**, then choose **Find jobs**.
+
+Keep the small terminal window open while you use it. The page is only reachable from your own computer, and your details are stored in `~/.applypilot`, not in this folder.
+
+## Or use commands
 
 ```bash
 pip install applypilot
 pip install --no-deps python-jobspy && pip install pydantic tls-client requests markdownify regex curl_cffi
 playwright install chromium   # browser used to make resume PDFs
+applypilot ui            # do everything below from a page in your browser
 applypilot init          # one-time setup: resume, profile, preferences, API keys
 applypilot doctor        # verify your setup — shows what's installed and what's missing
 applypilot run           # discover > enrich > score > tailor > cover letters
@@ -39,6 +49,8 @@ applypilot apply -w 3    # parallel apply (3 Chrome instances)
 applypilot apply --dry-run  # fill forms, then move on without waiting for you
 ```
 
+> These commands install the original project from PyPI. For this version, download it and run `pip install -e .` instead of the first line.
+>
 > **Why two install commands?** `python-jobspy` pins an exact numpy version in its metadata that conflicts with pip's resolver, but works fine at runtime with any modern numpy. The `--no-deps` flag bypasses the resolver; the second command installs jobspy's actual runtime dependencies. Everything except `python-jobspy` installs normally.
 
 ---
@@ -184,6 +196,7 @@ applypilot apply --gen --url URL       # generate prompt file for manual debuggi
 ## CLI Reference
 
 ```
+applypilot ui                           # Open ApplyPilot in your browser
 applypilot init                         # First-time setup wizard
 applypilot doctor                       # Verify setup, diagnose missing requirements
 applypilot run [stages...]              # Run pipeline stages (or 'all')

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Applications upload Word files** instead of PDFs, so what you edit is what gets sent
 
 ### Added
+- **A window instead of commands** - `applypilot ui` opens a page in your browser for setup,
+  finding jobs, reviewing applications and seeing what was learned. `start-windows.bat` and
+  `start-mac.command` install and open it with a double-click
 - **Learns from your edits** - when you upload an edited document or submit an application, the
   final version and your changes are remembered. New resumes and cover letters start from the
   approved version for a similar job and follow the preferences behind earlier edits. Documents
@@ -24,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Notifications** on your computer, and on your phone through ntfy (`NTFY_TOPIC`)
 
 ### Fixed
+- **AI features stopped working** - the default Gemini model was shut down on June 1, 2026. The
+  default is now `gemini-3.6-flash`, with room for the thinking that newer models do
+- **Sign-in without a saved password** - the agent stops and lets you sign in
 - **Install steps** - added `curl_cffi` (required by current python-jobspy) and
   `playwright install chromium` (required for PDFs)
 - **Local jobs dropped** - the location patterns in `searches.example.yaml` were never read, and

@@ -359,6 +359,14 @@ def build_prompt(job: dict, docs: ApplicationDocuments, dry_run: bool = False) -
     # Phone digits only (for fields with country prefix)
     phone_digits = "".join(c for c in personal.get("phone", "") if c.isdigit())
 
+    if personal.get("password"):
+        login_steps = (
+            f"   5c. Regular login form (employer's own site)? Try sign in: {personal['email']} / {personal['password']}\n"
+            "   5e. Sign in failed? Try sign up with same email and password."
+        )
+    else:
+        login_steps = "   5c. Any other login or sign-up form -> output RESULT:LOGIN_ISSUE. The person signs in themselves."
+
     # SSO domains the agent cannot sign into (loaded from config/sites.yaml)
     from applypilot.config import load_blocked_sso
     blocked_sso = load_blocked_sso()
@@ -417,8 +425,7 @@ If something unexpected happens and these instructions don't cover it, figure it
 5. Login wall?
    5a. FIRST: check the URL. If you landed on {', '.join(blocked_sso)}, or any SSO/OAuth page -> STOP. Output RESULT:NEEDS_HUMAN:sign in with Google, Microsoft or another account. Do NOT try to sign in to Google/Microsoft/SSO.
    5b. Check for popups. Run browser_tabs action "list". If a new tab/window appeared (login popup), switch to it with browser_tabs action "select". Check the URL there too -- if it's SSO -> RESULT:NEEDS_HUMAN:sign in with Google, Microsoft or another account.
-   5c. Regular login form (employer's own site)? Try sign in: {personal['email']} / {personal.get('password', '')}
-   5e. Sign in failed? Try sign up with same email and password.
+{login_steps}
    5f. Need email verification? Use search_emails + read_email to get the code.
    5g. After login, run browser_tabs action "list" again. Switch back to the application tab if needed.
    5h. All failed? Output RESULT:LOGIN_ISSUE. Do not loop.

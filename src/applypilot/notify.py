@@ -60,7 +60,8 @@ def _phone(title: str, message: str) -> None:
 
 def notify(title: str, message: str) -> None:
     """Send a notification on every configured channel."""
-    sys.stdout.write("\a")
+    if sys.stdout.isatty():
+        sys.stdout.write("\a")
     for channel in (_desktop, _phone):
         try:
             channel(title, message)

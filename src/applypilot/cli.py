@@ -66,6 +66,19 @@ def main(
 
 
 @app.command()
+def ui(
+    port: int = typer.Option(8421, "--port", help="Port to use on this computer."),
+    browser: bool = typer.Option(True, "--browser/--no-browser", help="Open the window in your browser."),
+) -> None:
+    """Open ApplyPilot in your browser. Everything can be done from there."""
+    _bootstrap()
+
+    from applypilot.ui import serve
+
+    serve(port, open_browser=browser)
+
+
+@app.command()
 def init() -> None:
     """Run the first-time setup wizard (profile, resume, search config)."""
     from applypilot.wizard.init import run_wizard
@@ -157,6 +170,7 @@ def apply(
     mark_failed: Optional[str] = typer.Option(None, "--mark-failed", help="Manually mark a job URL as failed (provide URL)."),
     fail_reason: Optional[str] = typer.Option(None, "--fail-reason", help="Reason for --mark-failed."),
     reset_failed: bool = typer.Option(False, "--reset-failed", help="Reset all failed jobs for retry."),
+    window: bool = typer.Option(False, "--window", hidden=True, help="Used by the ApplyPilot window."),
 ) -> None:
     """Fill in job applications, then hand each one to you to review and submit."""
     _bootstrap()
@@ -194,7 +208,7 @@ def apply(
         if headless:
             console.print("[red]--headless only works with --dry-run.[/red] You need to see Chrome to submit.")
             raise typer.Exit(code=1)
-        if not sys.stdin.isatty():
+        if not window and not sys.stdin.isatty():
             console.print("[red]Run this in a terminal window.[/red] It asks you what to do with each application.")
             raise typer.Exit(code=1)
 
@@ -258,6 +272,7 @@ def apply(
         dry_run=dry_run,
         continuous=continuous,
         workers=workers,
+        window=window,
     )
 
 
@@ -419,7 +434,7 @@ def doctor() -> None:
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))
     has_local = bool(os.environ.get("LLM_URL"))
     if has_gemini:
-        model = os.environ.get("LLM_MODEL", "gemini-2.0-flash")
+        model = os.environ.get("LLM_MODEL", "gemini-3.6-flash")
         results.append(("LLM API key", ok_mark, f"Gemini ({model})"))
     elif has_openai:
         model = os.environ.get("LLM_MODEL", "gpt-4o-mini")

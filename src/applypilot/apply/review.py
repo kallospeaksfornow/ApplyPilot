@@ -4,6 +4,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from applypilot.apply.bridge import Bridge
 from applypilot.apply.documents import ApplicationDocuments
 
 SUBMITTED, REUPLOAD, CONTINUE, LATER, SKIP, QUIT = "submitted", "reupload", "continue", "later", "skip", "quit"
@@ -22,6 +23,44 @@ _MENU = """
 
 def _confirm(console: Console, question: str) -> bool:
     return console.input(f"{question} (y/n) ").strip().lower() in ("y", "yes")
+
+
+def _reupload_question(changed: list[str]) -> str | None:
+    return None if changed else "No saved changes found. Did you save in Word? Upload the files again anyway?"
+
+
+def _submitted_question(changed: list[str]) -> str | None:
+    return f"Your latest {' and '.join(changed)} wasn't uploaded. Did you submit it anyway?" if changed else None
+
+
+_QUESTIONS = {REUPLOAD: _reupload_question, SUBMITTED: _submitted_question}
+
+
+def ask_in_window(bridge: Bridge, job: dict, headline: str, checks: list[str],
+                  docs: ApplicationDocuments, guard_off: bool = True) -> str:
+    """Same as ask(), for a person who uses the ApplyPilot window."""
+    bridge.send(
+        "review", headline=headline, title=job["title"], site=job.get("site") or "", url=job["url"],
+        checks=checks, folder=str(docs.folder), documents=[p.name for p in docs.files.values()], guard_off=guard_off,
+    )
+    while True:
+        answer = bridge.answer()
+        key = answer.get("choice")
+        if key == "o":
+            try:
+                docs.open()
+            except OSError:
+                bridge.send("notice", text=f"Couldn't open the documents. They are in {docs.folder}")
+            continue
+        choice = _KEYS.get(key)
+        if choice is None:
+            continue
+        question = _QUESTIONS.get(choice, lambda _: None)(docs.changed())
+        if question and not answer.get("confirmed"):
+            bridge.send("confirm", choice=key, question=question)
+            continue
+        bridge.send("review_done")
+        return choice
 
 
 def ask(console: Console, job: dict, headline: str, checks: list[str],
@@ -54,13 +93,7 @@ def ask(console: Console, job: dict, headline: str, checks: list[str],
         choice = _KEYS.get(key)
         if choice is None:
             continue
-        changed = docs.changed()
-        if choice == REUPLOAD and not changed and not _confirm(
-            console, "No saved changes found. Did you save in Word? Upload the files again anyway?"
-        ):
-            continue
-        if choice == SUBMITTED and changed and not _confirm(
-            console, f"Your latest {' and '.join(changed)} wasn't uploaded. Did you submit it anyway?"
-        ):
+        question = _QUESTIONS.get(choice, lambda _: None)(docs.changed())
+        if question and not _confirm(console, question):
             continue
         return choice

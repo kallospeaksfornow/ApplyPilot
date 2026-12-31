@@ -6,6 +6,7 @@ then notifies the person, who reviews and submits it. ApplyPilot never submits. 
 """
 
 import atexit
+import io
 import json
 import logging
 import os
@@ -27,7 +28,8 @@ from rich.live import Live
 from applypilot import config, learning
 from applypilot.notify import notify
 from applypilot.database import get_connection
-from applypilot.apply import guard, prompt as prompt_mod, review
+from applypilot.apply import dashboard, guard, prompt as prompt_mod, review
+from applypilot.apply.bridge import Bridge
 from applypilot.apply.documents import COVER_LETTER, RESUME, ApplicationDocuments, has_edits
 from applypilot.apply.chrome import (
     launch_chrome, cleanup_worker, kill_all_chrome,
@@ -60,6 +62,7 @@ _claude_lock = threading.Lock()
 _review_lock = threading.Lock()
 _reviewing = threading.Event()
 _live: Live | None = None
+_bridge: Bridge | None = None  # set when the ApplyPilot window runs this
 
 # Statuses that only last for one run, so the job isn't picked again straight away
 PARKED = ("dry_run", "later")
@@ -67,8 +70,8 @@ PARKED = ("dry_run", "later")
 # Results where the person takes over in the open Chrome window
 HANDOVER = {
     "ready_to_submit": ("Ready to submit", "Everything is filled in. Review it, then click Submit in Chrome."),
-    "captcha": ("CAPTCHA needed", "Solve the CAPTCHA in Chrome, then choose c to carry on."),
-    "login_issue": ("Sign-in needed", "Sign in or create the account in Chrome, then choose c to carry on."),
+    "captcha": ("CAPTCHA needed", "Solve the CAPTCHA in Chrome, then carry on."),
+    "login_issue": ("Sign-in needed", "Sign in or create the account in Chrome, then carry on."),
     "applied": ("Check this application", "The assistant reports this as already submitted. Check in Chrome."),
 }
 
@@ -687,6 +690,8 @@ def _ask_person(job: dict, headline: str, detail: str, checks: list[str],
     with _review_lock:
         if _stop_event.is_set():
             return review.LATER
+        if _bridge:
+            return review.ask_in_window(_bridge, job, f"{headline}. {detail}", checks, docs, guard_off)
         _reviewing.set()
         if _live:
             _live.stop()
@@ -696,6 +701,15 @@ def _ask_person(job: dict, headline: str, detail: str, checks: list[str],
             _reviewing.clear()
             if _live and not _stop_event.is_set():
                 _live.start()
+
+
+def _stop_from_window() -> None:
+    """Stop the run: the agent's process ends now, and the worker loop cleans up."""
+    _stop_event.set()
+    with _claude_lock:
+        for proc in list(_claude_procs.values()):
+            if proc.poll() is None:
+                _kill_process_tree(proc.pid)
 
 
 def finish_with_person(job: dict, result: str, checks: list[str], docs: ApplicationDocuments,
@@ -711,6 +725,8 @@ def finish_with_person(job: dict, result: str, checks: list[str], docs: Applicat
             return result
         guard_off = guard.set_locked(port, False)
         update_state(worker_id, status="waiting", last_action="waiting for you")
+        if _stop_event.is_set():
+            return review.LATER
         choice = _ask_person(job, *handover, checks, docs, guard_off)
         if choice not in (review.CONTINUE, review.REUPLOAD):
             return choice
@@ -813,6 +829,8 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
                 docs.mark_handed_over()
                 result = finish_with_person(job, result, checks, docs, port, worker_id, model)
 
+            if _stop_event.is_set() and result not in (review.SUBMITTED, review.SKIP):
+                break  # stopped from the window: the job goes back in the queue
             if result == "skipped":
                 release_lock(job["url"])
                 add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
@@ -873,7 +891,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 def main(limit: int = 1, target_url: str | None = None,
          min_score: int = 7, headless: bool = False, model: str = "sonnet",
          dry_run: bool = False, continuous: bool = False,
-         poll_interval: int = 60, workers: int = 1) -> None:
+         poll_interval: int = 60, workers: int = 1, window: bool = False) -> None:
     """Launch the apply pipeline.
 
     Args:
@@ -886,8 +904,9 @@ def main(limit: int = 1, target_url: str | None = None,
         continuous: Run forever, polling for new jobs.
         poll_interval: Seconds between DB polls when queue is empty.
         workers: Number of parallel workers (default 1).
+        window: Talk to the ApplyPilot window instead of the terminal.
     """
-    global POLL_INTERVAL, _live
+    global POLL_INTERVAL, _live, _bridge
     POLL_INTERVAL = poll_interval
     _stop_event.clear()
 
@@ -936,6 +955,12 @@ def main(limit: int = 1, target_url: str | None = None,
             raise KeyboardInterrupt
 
     signal.signal(signal.SIGINT, _sigint_handler)
+
+    if window:
+        _bridge = Bridge(_stop_from_window)
+        dashboard.on_event = lambda text: _bridge.send("event", text=re.sub(r"^\[W\d+\] ", "", text))
+        # Rich writes the live table to a hidden console, so only messages reach the window
+        console = Console(file=io.StringIO())
 
     try:
         with Live(render_full(), console=console, refresh_per_second=2) as live:
