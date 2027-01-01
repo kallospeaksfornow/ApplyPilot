@@ -66,6 +66,19 @@ def main(
 
 
 @app.command()
+def ui(
+    port: int = typer.Option(8421, "--port", help="Port to use on this computer."),
+    browser: bool = typer.Option(True, "--browser/--no-browser", help="Open the window in your browser."),
+) -> None:
+    """Open ApplyPilot in your browser. Everything can be done from there."""
+    _bootstrap()
+
+    from applypilot.ui import serve
+
+    serve(port, open_browser=browser)
+
+
+@app.command()
 def init() -> None:
     """Run the first-time setup wizard (profile, resume, search config)."""
     from applypilot.wizard.init import run_wizard
@@ -144,21 +157,22 @@ def run(
 
 @app.command()
 def apply(
-    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max applications to submit."),
+    limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max applications to fill in."),
     workers: int = typer.Option(1, "--workers", "-w", help="Number of parallel browser workers."),
     min_score: int = typer.Option(7, "--min-score", help="Minimum fit score for job selection."),
     model: str = typer.Option("haiku", "--model", "-m", help="Claude model name."),
     continuous: bool = typer.Option(False, "--continuous", "-c", help="Run forever, polling for new jobs."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without submitting."),
-    headless: bool = typer.Option(False, "--headless", help="Run browsers in headless mode."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Fill in forms, then move on without waiting for you."),
+    headless: bool = typer.Option(False, "--headless", help="Hide the browser (only with --dry-run)."),
     url: Optional[str] = typer.Option(None, "--url", help="Apply to a specific job URL."),
     gen: bool = typer.Option(False, "--gen", help="Generate prompt file for manual debugging instead of running."),
     mark_applied: Optional[str] = typer.Option(None, "--mark-applied", help="Manually mark a job URL as applied."),
     mark_failed: Optional[str] = typer.Option(None, "--mark-failed", help="Manually mark a job URL as failed (provide URL)."),
     fail_reason: Optional[str] = typer.Option(None, "--fail-reason", help="Reason for --mark-failed."),
     reset_failed: bool = typer.Option(False, "--reset-failed", help="Reset all failed jobs for retry."),
+    window: bool = typer.Option(False, "--window", hidden=True, help="Used by the ApplyPilot window."),
 ) -> None:
-    """Launch auto-apply to submit job applications."""
+    """Fill in job applications, then hand each one to you to review and submit."""
     _bootstrap()
 
     from applypilot.config import check_tier, PROFILE_PATH as _profile_path
@@ -189,6 +203,15 @@ def apply(
     # Check 1: Tier 3 required (Claude Code CLI + Chrome)
     check_tier(3, "auto-apply")
 
+    if not dry_run and not gen:
+        import sys
+        if headless:
+            console.print("[red]--headless only works with --dry-run.[/red] You need to see Chrome to submit.")
+            raise typer.Exit(code=1)
+        if not window and not sys.stdin.isatty():
+            console.print("[red]Run this in a terminal window.[/red] It asks you what to do with each application.")
+            raise typer.Exit(code=1)
+
     # Check 2: Profile exists
     if not _profile_path.exists():
         console.print(
@@ -216,18 +239,14 @@ def apply(
         if not target:
             console.print("[red]--gen requires --url to specify which job.[/red]")
             raise typer.Exit(code=1)
-        prompt_file = gen_prompt(target, min_score=min_score, model=model)
-        if not prompt_file:
+        generated = gen_prompt(target, min_score=min_score, model=model)
+        if not generated:
             console.print("[red]No matching job found for that URL.[/red]")
             raise typer.Exit(code=1)
-        mcp_path = _profile_path.parent / ".mcp-apply-0.json"
+        prompt_file, command = generated
         console.print(f"[green]Wrote prompt to:[/green] {prompt_file}")
-        console.print(f"\n[bold]Run manually:[/bold]")
-        console.print(
-            f"  claude --model {model} -p "
-            f"--mcp-config {mcp_path} "
-            f"--permission-mode bypassPermissions < {prompt_file}"
-        )
+        console.print("\n[bold]Run manually:[/bold]")
+        console.print(command, markup=False, highlight=False, soft_wrap=True)
         return
 
     from applypilot.apply.launcher import main as apply_main
@@ -253,7 +272,38 @@ def apply(
         dry_run=dry_run,
         continuous=continuous,
         workers=workers,
+        window=window,
     )
+
+
+@app.command()
+def learned(
+    forget: Optional[str] = typer.Option(None, "--forget", help="Forget what was learned from this job URL."),
+) -> None:
+    """Show what ApplyPilot learned from the documents you edited and submitted."""
+    _bootstrap()
+
+    from applypilot import learning
+    from applypilot.database import get_connection
+
+    conn = get_connection()
+    if forget:
+        count = learning.forget(conn, forget)
+        console.print(f"Forgot {count} document(s)." if count else "Nothing was learned from that URL.")
+        return
+    rows = learning.learned(conn)
+    if not rows:
+        console.print("Nothing yet. ApplyPilot learns when you upload an edited document or submit an application.")
+    for row in rows:
+        console.print(f"\n{row['title']} - {row['kind'].replace('_', ' ')}", style="bold", markup=False)
+        console.print(row["url"], style="dim", markup=False)
+        if not row["changes"]:
+            console.print("  Submitted without changes")
+        for change in row["changes"]:
+            for line in change["removed"]:
+                console.print(f"  - {line}", style="red", markup=False, highlight=False)
+            for line in change["wrote"]:
+                console.print(f"  + {line}", style="green", markup=False, highlight=False)
 
 
 @app.command()
@@ -376,7 +426,7 @@ def doctor() -> None:
         results.append(("python-jobspy", ok_mark, "Job board scraping available"))
     except ImportError:
         results.append(("python-jobspy", warn_mark,
-                        "pip install --no-deps python-jobspy && pip install pydantic tls-client requests markdownify regex"))
+                        "pip install --no-deps python-jobspy && pip install pydantic tls-client requests markdownify regex curl_cffi"))
 
     # --- Tier 2 checks ---
     import os
@@ -384,7 +434,7 @@ def doctor() -> None:
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))
     has_local = bool(os.environ.get("LLM_URL"))
     if has_gemini:
-        model = os.environ.get("LLM_MODEL", "gemini-2.0-flash")
+        model = os.environ.get("LLM_MODEL", "gemini-3.6-flash")
         results.append(("LLM API key", ok_mark, f"Gemini ({model})"))
     elif has_openai:
         model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
@@ -420,13 +470,12 @@ def doctor() -> None:
         results.append(("Node.js (npx)", fail_mark,
                         "Install Node.js 18+ from nodejs.org (needed for auto-apply)"))
 
-    # CapSolver (optional)
-    capsolver = os.environ.get("CAPSOLVER_API_KEY")
-    if capsolver:
-        results.append(("CapSolver API key", ok_mark, "CAPTCHA solving enabled"))
+    # Phone notifications (optional)
+    if os.environ.get("NTFY_TOPIC"):
+        results.append(("Phone notifications", ok_mark, "Sent through ntfy"))
     else:
-        results.append(("CapSolver API key", "[dim]optional[/dim]",
-                        "Set CAPSOLVER_API_KEY in .env for CAPTCHA solving"))
+        results.append(("Phone notifications", "[dim]optional[/dim]",
+                        "Install the ntfy app and set NTFY_TOPIC in .env"))
 
     # --- Render results ---
     console.print()

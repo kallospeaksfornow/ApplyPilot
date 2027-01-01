@@ -14,6 +14,8 @@ lenient -- banned words ignored; only fabrication and required structure checked
 import re
 import logging
 
+from applypilot.scoring.sections import canonical, split_sections
+
 log = logging.getLogger(__name__)
 
 
@@ -96,7 +98,14 @@ def sanitize_text(text: str) -> str:
 
 # ── JSON Field Validation ─────────────────────────────────────────────────
 
-def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dict:
+def _banned_in(text: str, approved: str) -> list[str]:
+    """Banned words in the text, except the ones the person uses themselves."""
+    approved = approved.lower()
+    return [w for w in BANNED_WORDS if re.search(r"\b" + re.escape(w) + r"\b", text) and w not in approved]
+
+
+def validate_json_fields(data: dict, profile: dict, mode: str = "normal",
+                         approved: str = "", own_text: str = "") -> dict:
     """Validate individual JSON fields from an LLM-generated tailored resume.
 
     Args:
@@ -106,38 +115,50 @@ def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dic
                  strict  → banned words are errors (trigger retries)
                  normal  → banned words are warnings (no retry)
                  lenient → banned words ignored entirely
+        approved: Resume the person approved for a similar job. What they left out
+                 there may be left out here.
+        own_text: Lines the person wrote themselves, which count as facts.
 
     Returns:
         {"passed": bool, "errors": list[str], "warnings": list[str]}
     """
     errors: list[str] = []
     warnings: list[str] = []
+    trusted = f"{approved}\n{own_text}".lower()
+    kept = {canonical(heading) for heading, _ in split_sections(approved)[1]}
 
     # Required keys — always checked regardless of mode
     for key in ("title", "summary", "skills", "experience", "projects", "education"):
+        section = "TECHNICAL SKILLS" if key == "skills" else key.upper()
+        if approved and key != "title" and section not in kept:
+            continue
+        if key == "projects" and not profile.get("resume_facts", {}).get("preserved_projects"):
+            continue  # many resumes have no projects
         if key not in data or not data[key]:
             errors.append(f"Missing required field: {key}")
     if errors:
         return {"passed": False, "errors": errors, "warnings": warnings}
 
     # Collect all text for bulk checks
-    all_text_parts: list[str] = [data["summary"]]
+    all_text_parts: list[str] = [str(data.get("summary") or "")]
 
     # Skills: check for fabrication (always enforced)
-    if isinstance(data["skills"], dict):
+    if isinstance(data.get("skills"), dict):
         skills_text = " ".join(str(v) for v in data["skills"].values()).lower()
         for fake in FABRICATION_WATCHLIST:
             if len(fake) <= 2:
                 continue
-            if fake in skills_text:
+            if fake in skills_text and fake not in trusted:
                 errors.append(f"Fabricated skill: '{fake}'")
 
     # Experience: preserved companies must be present (always enforced)
     resume_facts = profile.get("resume_facts", {})
     preserved_companies = resume_facts.get("preserved_companies", [])
 
-    if isinstance(data["experience"], list):
+    if isinstance(data.get("experience"), list):
         for company in preserved_companies:
+            if approved and company.lower() not in approved.lower():
+                continue
             has_company = any(
                 company.lower() in str(e.get("header", "")).lower()
                 for e in data["experience"]
@@ -149,14 +170,14 @@ def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dic
                 all_text_parts.append(b)
 
     # Projects: collect bullets
-    if isinstance(data["projects"], list):
+    if isinstance(data.get("projects"), list):
         for entry in data["projects"]:
             for b in entry.get("bullets", []):
                 all_text_parts.append(b)
 
     # Education: preserved school must be present (always enforced)
     preserved_school = resume_facts.get("preserved_school", "")
-    if preserved_school:
+    if preserved_school and (not approved or preserved_school.lower() in approved.lower()):
         edu = str(data.get("education", ""))
         if preserved_school.lower() not in edu.lower():
             errors.append(f"Education '{preserved_school}' missing")
@@ -171,7 +192,7 @@ def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dic
 
     # Banned filler words — severity depends on mode
     if mode != "lenient":
-        found_banned = [w for w in BANNED_WORDS if re.search(r"\b" + re.escape(w) + r"\b", all_text)]
+        found_banned = _banned_in(all_text, trusted)
         if found_banned:
             msg = f"Banned words: {', '.join(found_banned[:5])}"
             if mode == "strict":
@@ -293,7 +314,7 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "") 
 
 # ── Cover Letter Validation ──────────────────────────────────────────────
 
-def validate_cover_letter(text: str, mode: str = "normal") -> dict:
+def validate_cover_letter(text: str, mode: str = "normal", approved: str = "", own_text: str = "") -> dict:
     """Programmatic validation of a cover letter.
 
     Args:
@@ -302,6 +323,9 @@ def validate_cover_letter(text: str, mode: str = "normal") -> dict:
               strict  → banned words are errors (trigger retries); word limit enforced
               normal  → banned words are warnings; word limit is soft (+25 words)
               lenient → banned words ignored; word count not checked
+        approved: Letter the person approved for a similar job. Its length, wording
+              and greeting are fine here too.
+        own_text: Lines the person wrote themselves.
 
     Returns:
         {"passed": bool, "errors": list[str], "warnings": list[str]}
@@ -316,7 +340,7 @@ def validate_cover_letter(text: str, mode: str = "normal") -> dict:
 
     # 2. Banned words — severity depends on mode
     if mode != "lenient":
-        found = [w for w in BANNED_WORDS if re.search(r"\b" + re.escape(w) + r"\b", text_lower)]
+        found = _banned_in(text_lower, f"{approved}\n{own_text}")
         if found:
             msg = f"Banned words: {', '.join(found[:5])}"
             if mode == "strict":
@@ -326,10 +350,11 @@ def validate_cover_letter(text: str, mode: str = "normal") -> dict:
 
     # 3. Word count
     words = len(text.split())
-    if mode == "strict" and words > 250:
-        errors.append(f"Too long ({words} words). Max 250.")
-    elif mode == "normal" and words > 275:
-        warnings.append(f"Long ({words} words). Target 250.")
+    limit = max(250, round(len(approved.split()) * 1.1))
+    if mode == "strict" and words > limit:
+        errors.append(f"Too long ({words} words). Max {limit}.")
+    elif mode == "normal" and words > limit + 25:
+        warnings.append(f"Long ({words} words). Target {limit}.")
     # lenient: no word count check
 
     # 4. LLM self-talk — always an error regardless of mode
@@ -339,7 +364,7 @@ def validate_cover_letter(text: str, mode: str = "normal") -> dict:
 
     # 5. Must start with "Dear" — always checked (preamble should have been stripped)
     stripped = text.strip()
-    if not stripped.lower().startswith("dear"):
+    if not stripped.lower().startswith("dear") and (not approved or approved.lower().startswith("dear")):
         errors.append("Must start with 'Dear Hiring Manager,'")
 
     return {"passed": len(errors) == 0, "errors": errors, "warnings": warnings}

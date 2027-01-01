@@ -5,6 +5,48 @@ All notable changes to ApplyPilot will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **`apply` never submits** - it fills in the form, notifies you and waits while you review and
+  submit. Submit buttons are blocked in Chrome while the agent is in control
+- **You solve CAPTCHAs** - ApplyPilot notifies you and carries on afterwards. CapSolver is gone
+- **Applications upload Word files** instead of PDFs, so what you edit is what gets sent
+
+### Added
+- **A window instead of commands** - `applypilot ui` opens a page in your browser for setup,
+  finding jobs, reviewing applications and seeing what was learned. `start-windows.bat` and
+  `start-mac.command` install and open it with a double-click
+- **Learns from your edits** - when you upload an edited document or submit an application, the
+  final version and your changes are remembered. New resumes and cover letters start from the
+  approved version for a similar job and follow the preferences behind earlier edits. Documents
+  that are already written but not yet used are rewritten first. `applypilot learned` shows
+  what was learned, `--forget URL` removes it
+- **Editable documents** - each job has a folder with its resume and cover letter as `.docx`.
+  Edit, save and press `u` to replace the files on the application
+- **Notifications** on your computer, and on your phone through ntfy (`NTFY_TOPIC`)
+
+### Fixed
+- **AI features stopped working** - the default Gemini model was shut down on June 1, 2026. The
+  default is now `gemini-3.6-flash`, with room for the thinking that newer models do
+- **Sign-in without a saved password** - the agent stops and lets you sign in
+- **Install steps** - added `curl_cffi` (required by current python-jobspy) and
+  `playwright install chromium` (required for PDFs)
+- **Local jobs dropped** - the location patterns in `searches.example.yaml` were never read, and
+  a config without any (such as the wizard's) rejected every job that wasn't remote
+- **`boards` setting ignored** - the job boards listed in `searches.yaml` are now used
+- **`apply --url` found nothing** - it never matched a job that hadn't been attempted yet. It also
+  no longer picks a job already marked as applied
+- **Dry run** - could send email applications and recorded jobs as applied. It now does neither
+- **Parallel apply** - workers shared one upload folder, so one job could get another's resume
+- **Same-title jobs** - two jobs with the same title from one job board overwrote each other's
+  resume and cover letter
+- **Commands closed each other's Chrome** - for example, `apply --mark-applied` in a second window
+  closed the application being filled in
+- **Resumes without projects** always failed validation
+- **Cover letter PDFs were cut off** after the first few lines
+- **First run without a Chrome profile** - `apply` crashed if Chrome had never been opened
+
 ## [0.2.0] - 2026-02-17
 
 ### Added

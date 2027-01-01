@@ -9,6 +9,7 @@ is always code-injected, never LLM-generated. Each retry starts a fresh conversa
 to avoid apologetic spirals.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -19,6 +20,8 @@ from pathlib import Path
 from applypilot.config import RESUME_PATH, TAILORED_DIR, load_profile
 from applypilot.database import get_connection, get_jobs_by_stage
 from applypilot.llm import get_client
+from applypilot.learning import RESUME, Guidance, guidance as learned_guidance
+from applypilot.scoring.sections import canonical, split_sections
 from applypilot.scoring.validator import (
     BANNED_WORDS,
     FABRICATION_WATCHLIST,
@@ -220,87 +223,75 @@ def extract_json(raw: str) -> dict:
 
 # ── Resume Assembly (profile-driven header) ──────────────────────────────
 
-def assemble_resume_text(data: dict, profile: dict) -> str:
+def assemble_resume_text(data: dict, profile: dict, learned: Guidance | None = None) -> str:
     """Convert JSON resume data to formatted plain text.
 
-    Header (name, location, contact) is ALWAYS code-injected from the profile,
-    never LLM-generated. All text fields are sanitized.
+    Header (name, contact) is ALWAYS code-injected, never LLM-generated. It comes from
+    the profile, or from a resume where the person changed it. Section names and order
+    follow the approved resume for a similar job, if there is one.
 
     Args:
         data: Parsed JSON resume from the LLM.
         profile: User profile dict from load_profile().
+        learned: What earlier applications teach about this resume.
 
     Returns:
         Formatted resume text.
     """
+    learned = learned or Guidance()
     personal = profile.get("personal", {})
-    lines: list[str] = []
+    contact = [personal[k] for k in ("email", "phone", "github_url", "linkedin_url") if personal.get(k)]
+    name, *contact_lines = learned.header or [personal.get("full_name", ""), " | ".join(contact)]
+    header = [name, sanitize_text(data.get("title", "Software Engineer")), *filter(None, contact_lines)]
 
-    # Header -- always code-injected from profile
-    lines.append(personal.get("full_name", ""))
-    lines.append(sanitize_text(data.get("title", "Software Engineer")))
+    def entries(key: str) -> list[str]:
+        out: list[str] = []
+        for entry in data.get(key) or []:
+            if out:
+                out.append("")
+            out.append(sanitize_text(entry.get("header", "")))
+            if entry.get("subtitle"):
+                out.append(sanitize_text(entry["subtitle"]))
+            out += [f"- {sanitize_text(b)}" for b in entry.get("bullets", [])]
+        return out
 
-    # Location from search config or profile -- leave blank if not available
-    # The location line is optional; the original used a hardcoded city.
-    # We omit it here; the LLM prompt can include it if the user sets it.
+    skills = data.get("skills")
+    bodies: dict[str, list[str]] = {
+        "SUMMARY": [sanitize_text(str(data.get("summary") or ""))],
+        "TECHNICAL SKILLS": (
+            [f"{cat}: {sanitize_text(str(val))}" for cat, val in skills.items() if val]
+            if isinstance(skills, dict) else [sanitize_text(str(skills or ""))]
+        ),
+        "EXPERIENCE": entries("experience"),
+        "PROJECTS": entries("projects"),
+        "EDUCATION": [sanitize_text(str(data.get("education") or ""))],
+    }
+    extra: dict[str, list[str]] = {}
+    for section in data.get("extra_sections") or []:
+        heading = sanitize_text(str(section.get("heading", ""))).upper()
+        if heading and not canonical(heading):
+            extra[heading] = [sanitize_text(str(line)) for line in section.get("lines") or []]
 
-    # Contact line
-    contact_parts: list[str] = []
-    if personal.get("email"):
-        contact_parts.append(personal["email"])
-    if personal.get("phone"):
-        contact_parts.append(personal["phone"])
-    if personal.get("github_url"):
-        contact_parts.append(personal["github_url"])
-    if personal.get("linkedin_url"):
-        contact_parts.append(personal["linkedin_url"])
-    if contact_parts:
-        lines.append(" | ".join(contact_parts))
-    lines.append("")
+    # Follow the approved resume's order and names. Sections it doesn't have are left out.
+    approved = split_sections(learned.approved)[1]
+    layout = [(canonical(h) or h.upper(), h.upper()) for h, _ in approved]
+    # A section the person added is carried over as it was if the LLM skipped it
+    extra = {h.upper(): lines for h, lines in approved if not canonical(h)} | {h: b for h, b in extra.items() if any(b)}
+    layout = layout or [(key, key) for key in bodies]
+    layout += [(h, h) for h in extra if h not in dict(layout)]
 
-    # Summary
-    lines.append("SUMMARY")
-    lines.append(sanitize_text(data["summary"]))
-    lines.append("")
-
-    # Technical Skills
-    lines.append("TECHNICAL SKILLS")
-    if isinstance(data["skills"], dict):
-        for cat, val in data["skills"].items():
-            lines.append(f"{cat}: {sanitize_text(str(val))}")
-    lines.append("")
-
-    # Experience
-    lines.append("EXPERIENCE")
-    for entry in data.get("experience", []):
-        lines.append(sanitize_text(entry.get("header", "")))
-        if entry.get("subtitle"):
-            lines.append(sanitize_text(entry["subtitle"]))
-        for b in entry.get("bullets", []):
-            lines.append(f"- {sanitize_text(b)}")
-        lines.append("")
-
-    # Projects
-    lines.append("PROJECTS")
-    for entry in data.get("projects", []):
-        lines.append(sanitize_text(entry.get("header", "")))
-        if entry.get("subtitle"):
-            lines.append(sanitize_text(entry["subtitle"]))
-        for b in entry.get("bullets", []):
-            lines.append(f"- {sanitize_text(b)}")
-        lines.append("")
-
-    # Education
-    lines.append("EDUCATION")
-    lines.append(sanitize_text(str(data.get("education", ""))))
-
-    return "\n".join(lines)
+    blocks = ["\n".join(header)]
+    for key, heading in dict(layout).items():
+        body = bodies.get(key) or extra.get(key) or []
+        if any(body):
+            blocks.append("\n".join([heading, *body]))
+    return "\n\n".join(blocks)
 
 
 # ── LLM Judge ────────────────────────────────────────────────────────────
 
 def judge_tailored_resume(
-    original_text: str, tailored_text: str, job_title: str, profile: dict
+    original_text: str, tailored_text: str, job_title: str, profile: dict, own_text: str = "",
 ) -> dict:
     """LLM judge layer: catches subtle fabrication that programmatic checks miss.
 
@@ -309,11 +300,18 @@ def judge_tailored_resume(
         tailored_text: Tailored resume text.
         job_title: Target job title.
         profile: User profile for building the judge prompt.
+        own_text: Lines the person wrote in earlier resumes and letters.
 
     Returns:
         {"passed": bool, "verdict": str, "issues": str, "raw": str}
     """
     judge_prompt = _build_judge_prompt(profile)
+    if own_text:
+        judge_prompt += (
+            "\n\n## ALSO TRUE\nThe candidate wrote the lines under WRITTEN BY THE CANDIDATE. Skills, numbers and work in "
+            "them are real, even if they aren't in the original resume or the lists above."
+        )
+        original_text += f"\n\nWRITTEN BY THE CANDIDATE:\n{own_text}"
 
     messages = [
         {"role": "system", "content": judge_prompt},
@@ -347,6 +345,7 @@ def judge_tailored_resume(
 def tailor_resume(
     resume_text: str, job: dict, profile: dict,
     max_retries: int = 3, validation_mode: str = "normal",
+    learned: Guidance | None = None,
 ) -> tuple[str, dict]:
     """Generate a tailored resume via JSON output + fresh context on each retry.
 
@@ -365,6 +364,7 @@ def tailor_resume(
                           strict  -- banned words trigger retries; judge must pass
                           normal  -- banned words = warnings only; judge can fail on last retry
                           lenient -- banned words ignored; LLM judge skipped
+        learned:          What earlier applications teach about this resume.
 
     Returns:
         (tailored_text, report) where report contains validation details.
@@ -383,7 +383,8 @@ def tailor_resume(
     avoid_notes: list[str] = []
     tailored = ""
     client = get_client()
-    tailor_prompt_base = _build_tailor_prompt(profile)
+    learned = learned or Guidance()
+    tailor_prompt_base = _build_tailor_prompt(profile) + learned.prompt
 
     for attempt in range(max_retries + 1):
         report["attempts"] = attempt + 1
@@ -410,7 +411,9 @@ def tailor_resume(
             continue
 
         # Layer 1: Validate JSON fields
-        validation = validate_json_fields(data, profile, mode=validation_mode)
+        validation = validate_json_fields(
+            data, profile, mode=validation_mode, approved=learned.approved, own_text=learned.own_text,
+        )
         report["validator"] = validation
 
         if not validation["passed"]:
@@ -419,12 +422,12 @@ def tailor_resume(
             if attempt < max_retries:
                 continue
             # Last attempt — assemble whatever we got
-            tailored = assemble_resume_text(data, profile)
+            tailored = assemble_resume_text(data, profile, learned)
             report["status"] = "failed_validation"
             return tailored, report
 
         # Assemble text (header injected by code, em dashes auto-fixed)
-        tailored = assemble_resume_text(data, profile)
+        tailored = assemble_resume_text(data, profile, learned)
 
         # Layer 2: LLM judge (catches subtle fabrication) — skipped in lenient mode
         if validation_mode == "lenient":
@@ -432,7 +435,7 @@ def tailor_resume(
             report["status"] = "approved"
             return tailored, report
 
-        judge = judge_tailored_resume(resume_text, tailored, job.get("title", ""), profile)
+        judge = judge_tailored_resume(resume_text, tailored, job.get("title", ""), profile, learned.own_text)
         report["judge"] = judge
 
         if not judge["passed"]:
@@ -488,12 +491,15 @@ def run_tailoring(min_score: int = 7, limit: int = 20,
         completed += 1
         try:
             tailored, report = tailor_resume(resume_text, job, profile,
-                                             validation_mode=validation_mode)
+                                             validation_mode=validation_mode,
+                                             learned=learned_guidance(conn, job, RESUME))
 
             # Build safe filename prefix
             safe_title = re.sub(r"[^\w\s-]", "", job["title"])[:50].strip().replace(" ", "_")
             safe_site = re.sub(r"[^\w\s-]", "", job["site"])[:20].strip().replace(" ", "_")
-            prefix = f"{safe_site}_{safe_title}"
+            # The URL hash keeps two jobs with the same title on one site apart
+            url_hash = hashlib.sha256(job["url"].encode()).hexdigest()[:8]
+            prefix = f"{safe_site}_{safe_title}_{url_hash}"
 
             # Save tailored resume text
             txt_path = TAILORED_DIR / f"{prefix}.txt"

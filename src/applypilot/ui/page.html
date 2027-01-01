@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>ApplyPilot</title>
+<style nonce="__NONCE__">
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#14171c,#eceff4);--soft:light-dark(#5a616d,#a3abb9);
+--line:light-dark(#dfe2e8,#2a303b);--zone:light-dark(#f4f5f7,#171b23);--blue:light-dark(#0a4ee0,#7ea6ff);--on-blue:light-dark(#fff,#0b1020);
+--call:light-dark(#ffc933,#ffc933);--good:light-dark(#0b7a48,#58d39b);--bad:light-dark(#b8261c,#ff8d84)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+[hidden]{display:none!important}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 28px;padding:10px max(4vw,16px);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+header strong{font-size:19px;letter-spacing:-.01em}
+nav{display:flex;gap:4px;flex-wrap:wrap}
+nav button{background:none;border:0;color:var(--soft);padding:10px 12px;border-radius:8px;min-height:44px}
+nav button[aria-current=page]{color:var(--ink);font-weight:650;background:var(--zone)}
+nav .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--call);margin-left:7px}
+main{padding:28px max(4vw,16px) 80px;max-width:1240px;margin:auto}
+h1{font-size:32px;line-height:1.1;letter-spacing:-.02em;margin:0 0 6px}
+h2{font-size:20px;margin:36px 0 4px}h3{font-size:16px;margin:0}
+p{margin:0 0 12px;max-width:70ch}.soft{color:var(--soft)}
+.review h3{margin-top:18px}.more p{margin:14px 0 0}#file{margin-bottom:10px}#key,#topic{flex:1 1 260px;max-width:460px;width:auto}button.main .hint{color:inherit}
+a{color:var(--blue)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;min-height:44px;padding:9px 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg)}
+button.main{background:var(--blue);border-color:var(--blue);color:var(--on-blue);font-weight:600}
+button.text{border:0;background:none;color:var(--blue);padding-inline:8px}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+input,select,textarea{width:100%;min-height:44px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=checkbox]{width:20px;min-height:20px;height:20px;margin:0;flex:none;accent-color:var(--blue)}
+textarea{resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#bar{background:var(--zone);border-bottom:1px solid var(--line);padding:10px max(4vw,16px);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+#bar.call{background:var(--call);color:#14171c;border:0}#bar.call button{color:#14171c;background:#fff;border-color:#14171c}
+#bar span{flex:1 1 260px}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);max-width:min(560px,92vw);background:var(--ink);color:var(--bg);padding:13px 18px;border-radius:10px;z-index:9}
+.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:20px 0 8px}
+.tools input[type=search]{flex:1 1 220px;width:auto}.tools select{width:auto}.tools input[type=number]{width:76px}
+.job{border-top:1px solid var(--line)}
+.job>button{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:4px 16px;width:100%;text-align:left;border:0;border-radius:0;padding:14px 4px;align-items:center;background:none}
+.job>button:hover{background:var(--zone)}
+.score{font-size:24px;font-weight:700;text-align:center;line-height:1}.score.high{color:var(--good)}.score.low{color:var(--soft)}
+.job b{display:block;font-weight:600;overflow-wrap:anywhere}.job small{color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.tag{font-size:14px;color:var(--soft);white-space:nowrap}.tag.ready{color:var(--blue);font-weight:600}.tag.applied{color:var(--good);font-weight:600}.tag.problem{color:var(--bad)}
+.more{padding:4px 4px 22px 72px}.more pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:15px;max-height:340px;overflow:auto;background:var(--zone);padding:14px;border-radius:8px;margin:14px 0 0}
+.empty{background:var(--zone);border-radius:12px;padding:32px;margin-top:20px}
+.review{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px 44px;margin-top:22px}
+.review ul{padding-left:20px;margin:8px 0}.review li{margin-bottom:8px;overflow-wrap:anywhere}
+.steps{display:grid;gap:10px;align-content:start}.steps button{text-align:left}
+.ask{border:2px solid var(--call);border-radius:10px;padding:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px 20px;margin-top:14px}
+label>span{display:block;font-weight:550;font-size:15px;margin-bottom:4px}fieldset{border:0;padding:0;margin:0}legend{padding:0;font-weight:550;font-size:15px}
+label small,.hint{display:block;color:var(--soft);font-size:14px;margin-top:3px}
+.check{display:flex;gap:10px;align-items:center;min-height:44px}.check span{margin:0;font-weight:400}
+.wide{grid-column:1/-1}
+.save{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:14px 0;margin-top:30px}
+.lesson{border-top:1px solid var(--line);padding:18px 0}.lesson p{margin:6px 0;overflow-wrap:anywhere;max-width:none}
+del{color:var(--bad)}ins{color:var(--good);text-decoration:none}
+details{margin-top:28px}summary{cursor:pointer;color:var(--soft);min-height:32px}
+#log{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--zone);padding:14px;border-radius:8px;max-height:320px;overflow:auto}
+.need{color:var(--bad)}.ok{color:var(--good)}
+@media(max-width:720px){.review{grid-template-columns:minmax(0,1fr)}.more{padding-left:4px}.job>button{grid-template-columns:36px minmax(0,1fr)}.tag{grid-column:2}h1{font-size:27px}}
+</style>
+</head>
+<body>
+<header><strong>ApplyPilot</strong>
+<nav aria-label="Screens">
+<button data-go="jobs">Jobs</button><button data-go="apply">Application<i class="dot" id="dot" hidden></i></button>
+<button data-go="learned">What it learned</button><button data-go="setup">Setup</button>
+</nav></header>
+<div id="bar" role="status" hidden><span id="bar-text"></span><button id="bar-go" hidden>Open it</button><button id="bar-stop">Stop</button></div>
+
+<main>
+<section id="jobs" hidden>
+<h1>Jobs</h1>
+<p class="soft" id="jobs-sum"></p>
+<div class="tools">
+<button class="main" id="find">Find jobs</button>
+<button id="write">Write resumes and letters</button>
+<span class="row"><button id="fill">Fill in applications</button><label class="row"><span class="soft">How many</span><input type="number" id="limit" min="1" max="50" value="3" aria-label="How many applications to fill in"></label></span>
+</div>
+<p class="hint">Resumes and letters are written for jobs that score 7 or more. ApplyPilot fills in forms. Only you can submit them.</p>
+<div class="tools">
+<input type="search" id="search" placeholder="Search by title, site or place" aria-label="Search jobs">
+<select id="filter" aria-label="Show"><option value="open">Not applied yet</option><option value="ready">Ready to fill in</option><option value="applied">Applied</option><option value="problem">Problems</option><option value="skipped">Skipped</option><option value="">All jobs</option></select>
+</div>
+<div id="list"></div>
+</section>
+
+<section id="apply" hidden>
+<div id="idle"><h1>No application open</h1><p class="soft">When one is ready for you, it appears here and you get a notification.</p><button data-go="jobs">Go to Jobs</button></div>
+<div id="review" hidden>
+<p class="soft" id="r-site"></p><h1 id="r-title"></h1><p id="r-head"></p>
+<p class="need" id="r-guard" hidden>If Chrome ignores your click on Submit, choose "Do this one later" and fill it in again.</p>
+<div class="review">
+<div><h3 id="r-checks-h">Check these answers in Chrome</h3><ul id="r-checks"></ul>
+<h3>Your documents</h3><p class="soft" id="r-docs"></p><p class="need" id="r-notice" hidden></p>
+<div class="row"><button data-answer="o">Open in Word</button><button data-answer="u">Upload my saved changes</button></div>
+<p class="hint">Edit and save in Word, then upload. ApplyPilot remembers your edits for similar jobs.</p></div>
+<div class="steps">
+<div class="ask" id="ask" hidden><p id="ask-text"></p><div class="row"><button class="main" id="ask-yes">Yes</button><button id="ask-no">No</button></div></div>
+<p id="r-next"></p>
+<button id="r-submitted" data-answer="s">I submitted it</button>
+<button id="r-carry" data-answer="c">Carry on filling in<small class="hint">After you solved a CAPTCHA, signed in or fixed something</small></button>
+<button data-answer="l">Do this one later</button><button data-answer="k">Skip this job for good</button>
+</div></div></div>
+</section>
+
+<section id="learned" hidden><h1>What it learned</h1><p class="soft">Changes you made to earlier resumes and cover letters. Similar jobs start from the version you approved.</p><div id="lessons"></div></section>
+
+<section id="setup" hidden>
+<h1>Setup</h1><p class="soft">Your details stay on this computer. They're used to fill in applications, and your resume is sent to Google's AI to score jobs and write documents.</p>
+<h2>Programs on this computer</h2><div id="programs"></div>
+<h2>Google AI key</h2>
+<p>Get a free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a>. On the free plan, Google may use what you send, including your resume, to improve its products. A paid plan avoids that.</p>
+<form class="row" id="key-form"><input id="key" type="password" autocomplete="off" aria-label="Google AI key"><button>Check and save key</button><span id="key-state"></span></form>
+<form id="form">
+<h2>Resume</h2><p class="soft">Choose a Word, PDF or text file, then check the text. ApplyPilot works from this text.</p>
+<input type="file" id="file" accept=".docx,.pdf,.txt" aria-label="Resume file">
+<textarea name="resume" rows="10" aria-label="Resume text" class="wide"></textarea>
+<h2>The jobs you want</h2><div class="grid">
+<label class="wide"><span>Job titles</span><input name="titles"><small>Separate with commas, most wanted first</small></label>
+<label><span>Locations</span><textarea name="locations" rows="3"></textarea><small>One per line, such as Austin, TX</small></label>
+<div><label class="check"><input type="checkbox" name="remote"><span>Remote jobs</span></label>
+<label><span>Country to search in</span><input name="job_country"><small>In English, such as usa, uk or canada</small></label></div>
+<label><span>Jobs per search</span><input name="results" type="number" min="5" max="100"><small>For each title, place and job board. More takes longer.</small></label>
+<fieldset class="wide" id="boards"><legend>Job boards</legend><small class="hint">Some boards, including LinkedIn, don't allow automated searching and could limit your connection. Untick any you'd rather leave out.</small></fieldset></div>
+<h2>About you</h2><div class="grid">
+<label><span>Full legal name</span><input name="full_name" autocomplete="name"></label><label><span>Preferred first name</span><input name="preferred_name"><small>Optional</small></label>
+<label><span>Email</span><input name="email" type="email" autocomplete="email"></label><label><span>Phone</span><input name="phone" type="tel" autocomplete="tel"></label>
+<label><span>Street address</span><input name="address"></label><label><span>City</span><input name="city"></label>
+<label><span>State or province</span><input name="province_state"></label><label><span>Postal code</span><input name="postal_code"></label>
+<label><span>Country</span><input name="country"></label><label><span>LinkedIn address</span><input name="linkedin_url"></label><label><span>Website or portfolio</span><input name="portfolio_url"></label></div>
+<h2>Work and pay</h2><div class="grid">
+<label><span>Are you allowed to work in that country?</span><select name="authorized"><option value="">Choose</option><option>Yes</option><option>No</option></select></label>
+<label><span>Will you need visa sponsorship?</span><select name="sponsorship"><option value="">Choose</option><option>Yes</option><option>No</option></select></label>
+<label><span>Status or permit</span><input name="permit"><small>Such as citizen or permanent resident</small></label>
+<label><span>Expected yearly pay</span><input name="salary" inputmode="numeric"><small>ApplyPilot never asks for less</small></label>
+<label><span>Lowest in a range</span><input name="salary_min" inputmode="numeric"></label><label><span>Highest in a range</span><input name="salary_max" inputmode="numeric"></label>
+<label><span>Currency</span><input name="currency"></label><label><span>Earliest start</span><input name="start_date"></label></div>
+<h2>Experience</h2><div class="grid">
+<label><span>Current or last job title</span><input name="current_title"></label><label><span>Years of experience</span><input name="years"></label>
+<label><span>Highest education</span><input name="education"></label><label><span>School</span><input name="school"></label>
+<label class="wide"><span>Skills and tools you really have</span><input name="skills"><small>Separate with commas</small></label>
+<label class="wide"><span>Employers to always keep on your resume</span><input name="companies"><small>Separate with commas, spelled as on your resume</small></label></div>
+<div class="save row"><button class="main">Save setup</button><span id="save-state" class="soft"></span></div>
+</form>
+<h2>Phone notifications</h2><p>Optional. Install the free <a href="https://ntfy.sh" target="_blank" rel="noreferrer">ntfy app</a>, subscribe to a long, hard-to-guess name, and enter the same name here. Anyone who knows it can read the notifications, which show the job title and site.</p>
+<form class="row" id="phone-form"><input id="topic" autocomplete="off" aria-label="ntfy name"><button>Save name</button><span id="phone-state"></span></form>
+</section>
+<details id="details"><summary>Technical details</summary><div id="log"></div></details>
+</main>
+<div id="toast" role="alert" hidden></div>
+
+<script nonce="__NONCE__">
+{
+const $=id=>document.getElementById(id), token="__TOKEN__";
+// All data goes in as text. Job titles and descriptions come from other websites.
+const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
+const link=(url,text)=>/^https?:\/\//i.test(url)?el("a",{href:url,target:"_blank",rel:"noreferrer",textContent:text}):null;
+let timer,state=null,jobs=[],open=null,details={},screen="",wasRunning=false,dirty=false,loaded=false;
+
+const toast=t=>{$("toast").textContent=t;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,7000)};
+async function api(path,data,raw){
+  let r;
+  try{r=await fetch("/api/"+path,{method:data===undefined?"GET":"POST",headers:{"X-ApplyPilot":token},body:data===undefined?undefined:raw?data:JSON.stringify(data)})}
+  catch{throw Error("ApplyPilot isn't running. Start it again, then reload this page.")}
+  const out=await r.json();if(!r.ok)throw Error(out.error);return out}
+const act=async(button,fn)=>{if(button)button.disabled=true;try{await fn()}catch(e){toast(e.message)}finally{if(button)button.disabled=false;refresh()}};
+
+const SITES={indeed:"Indeed",linkedin:"LinkedIn",zip_recruiter:"ZipRecruiter",glassdoor:"Glassdoor",google:"Google Jobs"},site=s=>SITES[s]||s;
+const NAMES={find:"Finding and scoring jobs",write:"Writing resumes and cover letters",apply:"Filling in an application"};
+const TAGS={found:"Found",ready:"Ready to fill in",applied:"Applied",in_progress:"Open now",problem:"Problem",skipped:"Skipped"};
+const REASONS={captcha:"A CAPTCHA stopped it",expired:"No longer accepting applications",login_issue:"Couldn't sign in",not_eligible_location:"Outside your locations",not_eligible_work_auth:"Work authorization doesn't match",no_result_line:"The assistant stopped early","manual ATS":"This site has to be done by hand",already_applied:"Already applied"};
+
+function go(name){
+  screen=name;for(const s of document.querySelectorAll("main>section"))s.hidden=s.id!==name;
+  for(const b of document.querySelectorAll("nav button"))b.dataset.go===name?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current");
+  scrollTo(0,0);if(name==="jobs")loadJobs();if(name==="learned")loadLessons();if(name==="setup"&&!dirty)loadSetup()}
+
+function drawState(){
+  const t=state.task,r=t.review;
+  $("bar").hidden=!t.running;$("bar").classList.toggle("call",!!r);$("dot").hidden=!r;
+  $("bar-text").textContent=r?`${r.title} needs you`:(NAMES[t.kind]||"")+"… "+(t.kind==="apply"?t.log.at(-1)||"":"This can take a while. You can leave this page open.");
+  $("bar-go").hidden=!r||screen==="apply";document.title=(r?"(1) ":"")+"ApplyPilot";
+  for(const id of["find","write","fill"])$(id).disabled=t.running;
+  const box=$("log"),atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-20,text=t.log.join("\n");
+  if(box.textContent!==text){box.textContent=text;if(atEnd)box.scrollTop=box.scrollHeight}
+  $("details").hidden=!text;
+  $("idle").hidden=!!r;$("review").hidden=!r;
+  if(r){
+    $("r-title").textContent=r.title;$("r-site").textContent=site(r.site);$("r-head").textContent=r.headline;
+    const ready=r.headline.startsWith("Ready");$("r-submitted").className=ready?"main":"";$("r-carry").className=ready?"":"main";
+    $("r-next").textContent=ready?"Review the form in Chrome and click Submit there. Then tell ApplyPilot:":"When you've dealt with it in Chrome:";
+    $("r-guard").hidden=r.guard_off;$("r-checks-h").hidden=!r.checks.length;
+    $("r-checks").replaceChildren(...r.checks.map(c=>el("li",{textContent:c})));
+    $("r-docs").textContent=r.documents.join(", ");$("r-notice").hidden=!r.notice;$("r-notice").textContent=r.notice||"";
+    $("ask").hidden=!t.confirm;if(t.confirm)$("ask-text").textContent=t.confirm.question}
+  $("programs").replaceChildren(...state.tools.map(p=>el("p",{},el("span",{className:p.ok?"ok":"need",textContent:p.ok?"Installed: ":"Missing: "}),p.name+" ",p.ok?null:link(p.link,"Get it"))));
+  $("key-state").textContent=state.has_key?"Saved":"Not added yet";$("key-state").className=state.has_key?"ok":"need";
+  const c=state.counts,n=k=>c[k]||0,total=Object.values(c).reduce((a,b)=>a+b,0);
+  $("jobs-sum").textContent=total?`${total} found, ${n("ready")} ready to fill in, ${n("applied")} applied`:"";
+  if(wasRunning&&!t.running){loadJobs();toast(t.result==="failed"?`${NAMES[t.kind]} ran into a problem. See Technical details below.`:t.result==="stopped"?"Stopped.":t.kind==="apply"?"No more applications in this round.":"Finished.")}
+  wasRunning=t.running}
+
+let lastReview="";
+async function refresh(){
+  try{state=await api("state")}catch(e){if(state)toast(e.message);return}
+  drawState();
+  if(!loaded){loaded=true;go(state.setup_done&&state.has_key?state.task.review?"apply":"jobs":"setup")}
+  const key=state.task.review?state.task.review.url+state.task.review.headline:"";
+  if(key&&key!==lastReview&&screen!=="setup")go("apply");
+  if(key!==lastReview)loadJobs();lastReview=key}
+
+async function loadJobs(){try{jobs=await api("jobs");drawJobs()}catch(e){toast(e.message)}}
+function drawJobs(){
+  const f=$("filter").value,q=$("search").value.toLowerCase();
+  const show=jobs.filter(j=>(!f||(f==="open"?!["applied","skipped","problem"].includes(j.status):j.status===f))&&`${j.title} ${site(j.site)} ${j.location}`.toLowerCase().includes(q));
+  if(!jobs.length)return $("list").replaceChildren(el("div",{className:"empty"},el("h3",{textContent:"No jobs yet"}),el("p",{className:"soft",textContent:"Find jobs searches the boards you chose in Setup, then scores each job against your resume from 1 to 10."})));
+  if(!show.length)return $("list").replaceChildren(el("div",{className:"empty",textContent:"No jobs match. Try another search or filter."}));
+  $("list").replaceChildren(...show.slice(0,200).map(j=>{
+    const s=j.score,head=el("button",{onclick:()=>toggle(j)},el("span",{className:"score "+(s>=7?"high":"low"),textContent:s??"–",title:"Fit from 1 to 10"}),
+      el("span",{},el("b",{textContent:j.title||"Untitled job"}),el("small",{textContent:[site(j.site),j.location,j.salary].filter(Boolean).join(" · ")})),
+      el("span",{className:"tag "+j.status,textContent:TAGS[j.status]}));
+    head.setAttribute("aria-expanded",open===j.url);
+    return el("div",{className:"job"},head,open===j.url?more(j):null)}),
+    show.length>200?el("p",{className:"soft",textContent:`Showing 200 of ${show.length}. Search to narrow it down.`}):"")}
+async function toggle(j){
+  open=open===j.url?null:j.url;drawJobs();
+  if(open&&!details[j.url])try{details[j.url]=await api("job?url="+encodeURIComponent(j.url));drawJobs()}catch(e){toast(e.message)}}
+function more(j){
+  const d=details[j.url],b=(text,fn,main)=>{const n=el("button",{textContent:text,className:main?"main":""});n.onclick=()=>act(n,fn);return n};
+  const change=action=>async()=>{await api("job",{url:j.url,action});await loadJobs()};
+  const buttons=[];
+  if(j.status==="ready")buttons.push(b("Fill in this application",()=>api("task",{kind:"apply",url:j.url}),true),b("Open resume and letter",change("documents")));
+  if(j.status==="problem"||j.status==="skipped")buttons.push(b("Put back in the list",change("reset")));
+  if(j.status==="applied")buttons.push(b("Not applied after all",change("reset")));
+  if(j.status!=="applied"&&j.status!=="in_progress")buttons.push(b("I already applied",change("applied")));
+  if(j.status==="found"||j.status==="ready")buttons.push(b("Skip",change("skip")));
+  if(j.status==="in_progress")buttons.push(b("Not open? Put back in the list",change("reset")));
+  return el("div",{className:"more"},j.problem?el("p",{className:"need",textContent:REASONS[j.problem]||j.problem}):null,
+    el("div",{className:"row"},...buttons,d?link(d.link,"View the posting"):null),
+    d?.reason?el("p",{className:"soft",textContent:d.reason}):null,d?.description?el("pre",{textContent:d.description}):null)}
+
+async function loadLessons(){try{
+  const rows=await api("learned");
+  $("lessons").replaceChildren(...(rows.length?rows.map(r=>{
+    const forget=el("button",{className:"text",textContent:"Forget this job"});forget.onclick=()=>act(forget,async()=>{await api("forget",{url:r.url});await loadLessons()});
+    return el("div",{className:"lesson"},el("div",{className:"row"},el("h3",{textContent:`${r.title}: ${r.kind==="resume"?"resume":"cover letter"}`}),forget),
+      ...(r.changes.length?r.changes.flatMap(c=>[...c.removed.map(t=>el("p",{},"Removed: ",el("del",{textContent:t}))),...c.wrote.map(t=>el("p",{},"Wrote: ",el("ins",{textContent:t})))]):[el("p",{className:"soft",textContent:"Submitted without changes"})]))})
+    :[el("div",{className:"empty",textContent:"Nothing yet. ApplyPilot learns when you upload an edited document or tell it you submitted an application."})]))}catch(e){toast(e.message)}}
+
+const form=$("form");
+for(const[k,v]of Object.entries(SITES))$("boards").append(el("label",{className:"check"},el("input",{type:"checkbox",name:"boards",value:k}),el("span",{textContent:v})));
+async function loadSetup(){try{
+  const s=await api("setup");
+  for(const f of form.elements){if(!f.name)continue;if(f.name==="boards")f.checked=s.boards.includes(f.value);else if(f.type==="checkbox")f.checked=s[f.name];else f.value=s[f.name]??""}
+  $("phone-state").textContent=s.phone_topic?"On":""}catch(e){toast(e.message)}}
+form.oninput=()=>{dirty=true;$("save-state").textContent="Not saved yet"};
+form.onsubmit=e=>{e.preventDefault();act(e.submitter,async()=>{
+  const d=Object.fromEntries(new FormData(form));d.boards=new FormData(form).getAll("boards");d.remote=form.elements.remote.checked;
+  await api("setup",d);dirty=false;$("save-state").textContent="Saved";toast(state.has_key?"Setup saved. You can find jobs now.":"Setup saved. Add your Google AI key at the top of this page next.")})};
+$("file").onchange=()=>{const f=$("file").files[0];if(f)act(null,async()=>{const r=await api("resume?name="+encodeURIComponent(f.name),f,true);form.elements.resume.value=r.text;form.oninput()})};
+$("key-form").onsubmit=e=>{e.preventDefault();act(e.submitter,async()=>{await api("key",{key:$("key").value});$("key").value="";toast("The key works and is saved.")})};
+$("phone-form").onsubmit=e=>{e.preventDefault();act(e.submitter,async()=>{const t=$("topic").value.trim();await api("phone",{topic:t});$("topic").value="";$("phone-state").textContent=t?"On":"Off"})};
+
+for(const b of document.querySelectorAll("[data-go]"))b.onclick=()=>go(b.dataset.go);
+for(const b of document.querySelectorAll("[data-answer]"))b.onclick=()=>act(b,()=>api("review",{choice:b.dataset.answer}));
+$("ask-yes").onclick=e=>act(e.target,()=>api("review",{choice:state.task.confirm.choice,confirmed:true}));
+$("ask-no").onclick=e=>act(e.target,()=>api("review",{choice:"cancel"}));
+$("bar-go").onclick=()=>go("apply");$("bar-stop").onclick=e=>act(e.target,()=>api("stop",{}));
+$("find").onclick=e=>act(e.target,()=>api("task",{kind:"find"}));$("write").onclick=e=>act(e.target,()=>api("task",{kind:"write"}));
+$("fill").onclick=e=>act(e.target,()=>api("task",{kind:"apply",limit:$("limit").value}));
+$("search").oninput=$("filter").onchange=drawJobs;
+addEventListener("beforeunload",e=>{if(dirty)e.preventDefault()});
+refresh();setInterval(refresh,1500);
+}
+</script>
+</body></html>

@@ -7,6 +7,7 @@ in a terminal dashboard using the Rich library.
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,9 @@ _worker_states: dict[int, WorkerState] = {}
 _events: list[str] = []
 _lock = threading.Lock()
 MAX_EVENTS = 8
+
+# Called with every event, for showing progress somewhere other than the terminal
+on_event: Callable[[str], None] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +90,8 @@ def add_event(msg: str) -> None:
         _events.append(f"[dim]{ts}[/dim] {msg}")
         if len(_events) > MAX_EVENTS:
             _events.pop(0)
+    if on_event:
+        on_event(msg)
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +107,7 @@ _STATUS_STYLES: dict[str, str] = {
     "failed": "red",
     "expired": "dim red",
     "captcha": "magenta",
+    "waiting": "bold magenta",
     "login_issue": "red",
     "done": "bold",
 }

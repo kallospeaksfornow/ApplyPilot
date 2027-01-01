@@ -52,9 +52,7 @@ def _load_location_filter(search_cfg: dict | None = None):
     """Load location accept/reject lists from search config."""
     if search_cfg is None:
         search_cfg = config.load_search_config()
-    accept = search_cfg.get("location_accept", [])
-    reject = search_cfg.get("location_reject_non_remote", [])
-    return accept, reject
+    return config.load_location_filter(search_cfg)
 
 
 def _location_ok(location: str | None, accept: list[str], reject: list[str]) -> bool:
@@ -70,7 +68,9 @@ def _location_ok(location: str | None, accept: list[str], reject: list[str]) -> 
     for a in accept:
         if a.lower() in loc:
             return True
-    return False
+
+    # No match -- reject, unless no accept list was configured
+    return not accept
 
 
 # -- Site configuration from YAML --------------------------------------------

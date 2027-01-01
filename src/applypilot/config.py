@@ -20,6 +20,7 @@ ENV_PATH = APP_DIR / ".env"
 TAILORED_DIR = APP_DIR / "tailored_resumes"
 COVER_LETTER_DIR = APP_DIR / "cover_letters"
 LOG_DIR = APP_DIR / "logs"
+DOCUMENTS_DIR = APP_DIR / "documents"  # editable Word files, one folder per application
 
 # Chrome worker isolation
 CHROME_WORKER_DIR = APP_DIR / "chrome-workers"
@@ -87,7 +88,7 @@ def get_chrome_user_data() -> Path:
 
 def ensure_dirs():
     """Create all required directories."""
-    for d in [APP_DIR, TAILORED_DIR, COVER_LETTER_DIR, LOG_DIR, CHROME_WORKER_DIR, APPLY_WORKER_DIR]:
+    for d in [APP_DIR, TAILORED_DIR, COVER_LETTER_DIR, LOG_DIR, DOCUMENTS_DIR, CHROME_WORKER_DIR, APPLY_WORKER_DIR]:
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -111,6 +112,19 @@ def load_search_config() -> dict:
             return yaml.safe_load(example.read_text(encoding="utf-8"))
         return {}
     return yaml.safe_load(SEARCH_CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def load_location_filter(search_cfg: dict) -> tuple[list[str], list[str]]:
+    """Return (accept, reject) location patterns from the search config.
+
+    Supports the top-level `location_accept` / `location_reject_non_remote` keys
+    and the nested `location.accept_patterns` / `location.reject_patterns` form
+    used by searches.example.yaml. An empty accept list means "no restriction".
+    """
+    nested = search_cfg.get("location") or {}
+    accept = search_cfg.get("location_accept") or nested.get("accept_patterns") or []
+    reject = search_cfg.get("location_reject_non_remote") or nested.get("reject_patterns") or []
+    return accept, reject
 
 
 def load_sites_config() -> dict:

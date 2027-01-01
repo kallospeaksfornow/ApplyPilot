@@ -130,6 +130,9 @@ def setup_worker_profile(worker_id: int) -> Path:
                 worker_id, source.name)
     profile_dir.mkdir(parents=True, exist_ok=True)
 
+    if not source.exists():
+        return profile_dir  # Chrome has never been used here: start with a fresh profile
+
     # Copy essential profile dirs -- skip caches and heavy transient data
     skip = {
         "ShaderCache", "GrShaderCache", "Service Worker", "Cache",
@@ -280,9 +283,6 @@ def kill_all_chrome() -> None:
             _kill_process_tree(proc.pid)
         _kill_on_port(BASE_CDP_PORT + wid)
 
-    # Sweep base port in case of zombies
-    _kill_on_port(BASE_CDP_PORT)
-
 
 def reset_worker_dir(worker_id: int) -> Path:
     """Wipe and recreate a worker's isolated working directory.
@@ -304,7 +304,9 @@ def reset_worker_dir(worker_id: int) -> Path:
 
 
 def cleanup_on_exit() -> None:
-    """Atexit handler: kill all Chrome processes and sweep CDP ports.
+    """Atexit handler: kill the Chrome processes this command started.
+
+    Never touch other ones: another ApplyPilot window may hold an application under review.
 
     Register this with atexit.register() at application startup.
     """
@@ -316,6 +318,3 @@ def cleanup_on_exit() -> None:
         if proc.poll() is None:
             _kill_process_tree(proc.pid)
         _kill_on_port(BASE_CDP_PORT + wid)
-
-    # Sweep base port for any orphan
-    _kill_on_port(BASE_CDP_PORT)

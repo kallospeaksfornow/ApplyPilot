@@ -132,6 +132,19 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             verification_confidence TEXT
         )
     """)
+    # Documents the person approved, and what they changed in the AI's draft
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS learned_documents (
+            url          TEXT NOT NULL,
+            kind         TEXT NOT NULL,
+            title        TEXT,
+            description  TEXT,
+            final_text   TEXT NOT NULL,
+            changes      TEXT NOT NULL,
+            updated_at   TEXT NOT NULL,
+            PRIMARY KEY (url, kind)
+        )
+    """)
     conn.commit()
 
     # Run migrations for any columns added after initial schema
